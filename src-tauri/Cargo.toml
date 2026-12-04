@@ -1,6 +1,6 @@
 [package]
 name = "solutionpdf"
-version = "0.4.5"
+version = "0.4.6"
 description = "SolutionsPDF: gestión local de documentos PDF"
 authors = ["SolutionsPDF"]
 edition = "2021"

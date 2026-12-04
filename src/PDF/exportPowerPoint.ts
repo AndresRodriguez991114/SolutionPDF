@@ -2,7 +2,7 @@ import type PptxGenJS from "pptxgenjs";
 import { pdfjs } from "react-pdf";
 
 import { recognizeOcrItems } from "./ocr";
-import type { RawItem } from "./wordLayout";
+import { sanitizeText, uprightPosition, type RawItem } from "./wordLayout";
 
 export type PowerPointExportMode = "image" | "editable";
 export type PowerPointExportQuality = "high" | "medium" | "low";
@@ -70,6 +70,16 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null): void {
   if (!canvas) return;
   canvas.width = 0;
   canvas.height = 0;
+}
+
+// Las imágenes se guardan en memoria hasta generar el archivo. En PNG, un documento largo
+// puede ocupar varios GB, así que a partir de cierto número de páginas se usa JPEG de alta calidad.
+export const PNG_PAGE_LIMIT = 30;
+
+export function imageFormatFor<T extends { format: "png" | "jpeg"; jpeg: number }>(quality: T, pageCount: number): T {
+  return quality.format === "png" && pageCount > PNG_PAGE_LIMIT
+    ? { ...quality, format: "jpeg", jpeg: 0.92 }
+    : quality;
 }
 
 export async function canvasToData(canvas: HTMLCanvasElement, format: "png" | "jpeg", quality: number): Promise<string> {
@@ -244,10 +254,15 @@ export async function extractText(page: any): Promise<RawItem[]> {
   const items: RawItem[] = [];
 
   for (const entry of content.items as any[]) {
-    if (typeof entry?.str !== "string" || entry.str.length === 0) continue;
+    if (typeof entry?.str !== "string") continue;
+    const str = sanitizeText(entry.str);
+    if (str.length === 0) continue;
     const matrix = pdfjs.Util.transform(viewport.transform, entry.transform) as number[];
     const angle = Math.abs(Math.atan2(matrix[1], matrix[0]));
     if (angle > 0.22 && Math.abs(Math.PI - angle) > 0.22) continue;
+    const width = Math.max(1, Math.abs(entry.width) * viewportScale);
+    const size = Math.max(5, Math.hypot(matrix[2], matrix[3]) || entry.height * viewportScale || 10);
+    const upright = uprightPosition(matrix, width, size);
 
     let rawFontName: string | undefined;
     try {
@@ -259,11 +274,11 @@ export async function extractText(page: any): Promise<RawItem[]> {
     }
 
     items.push({
-      str: entry.str,
-      x: matrix[4],
-      y: viewport.height - matrix[5],
-      width: Math.max(1, Math.abs(entry.width) * viewportScale),
-      size: Math.max(5, Math.hypot(matrix[2], matrix[3]) || entry.height * viewportScale || 10),
+      str,
+      x: upright.x,
+      y: viewport.height - upright.baseline,
+      width,
+      size,
       bold: /bold|black|heavy|semibold/i.test(rawFontName ?? ""),
       italic: /italic|oblique/i.test(rawFontName ?? ""),
       font: content.styles[entry.fontName]?.fontFamily || "Arial",
@@ -321,7 +336,7 @@ export async function exportPdfToPowerPoint(
     pptx.company = "SolutionsPDF";
     pptx.subject = "Contenido exportado desde un PDF";
     pptx.title = "Exportación de PDF a PowerPoint";
-    const quality = QUALITY[options.quality ?? "high"];
+    const quality = imageFormatFor(QUALITY[options.quality ?? "high"], pages.length);
     const pagesWithoutText: number[] = [];
     const ocrPages: number[] = [];
     let slideWidth = 0;

@@ -2,6 +2,7 @@ import { pdfjs } from "react-pdf";
 
 import {
   canvasToData,
+  imageFormatFor,
   colorNativeText,
   eraseOcrText,
   extractText,
@@ -240,7 +241,7 @@ export async function exportPdfToHtml(bytes: Uint8Array, options: HtmlExportOpti
       : Array.from({ length: source.numPages }, (_, index) => index + 1);
     if (pages.length === 0) throw new Error("No hay páginas para exportar.");
 
-    const quality = QUALITY[options.quality ?? "high"];
+    const quality = imageFormatFor(QUALITY[options.quality ?? "high"], pages.length);
     const pagesWithoutText: number[] = [];
     const ocrPages: number[] = [];
     const sections: string[] = [];

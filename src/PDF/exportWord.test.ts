@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLines, groupIntoParagraphs, resolveFontName } from "./wordLayout";
+import { buildLines, groupIntoParagraphs, resolveFontName, sanitizeText, uprightPosition } from "./wordLayout";
 
 const item = (str: string, x: number, y: number, extra: Partial<{ width: number; size: number; bold: boolean }> = {}) => ({
   str,
@@ -79,5 +79,20 @@ describe("resolveFontName", () => {
     expect(resolveFontName("Times-Roman", undefined)).toBe("Times New Roman");
     expect(resolveFontName("g_d0_f1", "serif")).toBe("Times New Roman");
     expect(resolveFontName(undefined, "monospace")).toBe("Courier New");
+  });
+});
+
+describe("sanitizeText", () => {
+  it("quita los caracteres que XML no admite y conserva tabulaciones, saltos y emojis", () => {
+    expect(sanitizeText("a\u0000b\u0007c\u001Fd￾")).toBe("abcd");
+    expect(sanitizeText("uno\tdos\ntres\r")).toBe("uno\tdos\ntres\r");
+    expect(sanitizeText("ok 😀 \uD800x")).toBe("ok 😀 x");
+  });
+});
+
+describe("uprightPosition", () => {
+  it("coloca el texto girado 180° desde su borde izquierdo", () => {
+    expect(uprightPosition([10, 0, 0, -10, 50, 100], 40, 10)).toEqual({ x: 50, baseline: 100 });
+    expect(uprightPosition([-10, 0, 0, 10, 90, 100], 40, 10)).toEqual({ x: 50, baseline: 108 });
   });
 });

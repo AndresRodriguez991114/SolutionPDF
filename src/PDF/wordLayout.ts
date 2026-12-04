@@ -16,6 +16,23 @@ export interface RawItem {
   script?: "sup" | "sub";
 }
 
+// Caracteres que XML 1.0 no admite (controles, U+FFFE/U+FFFF y sustitutos sueltos).
+// Algunos PDF los traen en su texto y, sin limpiar, Word y PowerPoint dan el archivo por dañado.
+const XML_INVALID_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+export function sanitizeText(text: string): string {
+  return text.replace(XML_INVALID_CHARS, "");
+}
+
+// Texto girado 180°: pdf.js da el origen en el extremo derecho y los glifos cuelgan hacia abajo.
+// Devuelve el borde izquierdo y una línea base equivalente para colocarlo como texto normal.
+export function uprightPosition(matrix: number[], width: number, size: number): { x: number; baseline: number } {
+  const flipped = matrix[0] < 0 && Math.abs(matrix[1]) < Math.abs(matrix[0]);
+  return flipped
+    ? { x: matrix[4] - width, baseline: matrix[5] + size * 0.8 }
+    : { x: matrix[4], baseline: matrix[5] };
+}
+
 export interface TextRunInfo {
   text: string;
   x: number;

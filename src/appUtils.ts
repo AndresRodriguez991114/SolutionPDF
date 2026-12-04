@@ -44,7 +44,10 @@ export function errorMessage(error: unknown): string {
 }
 
 export function formatBytes(bytes: number): string {
-  return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function boundedWidth(value: unknown, fallback: number, minimum: number, maximum: number): number {
@@ -57,10 +60,13 @@ export function readPreferences(): AppPreferences {
   try {
     const stored = localStorage.getItem("solutionpdf.preferences");
     if (!stored) return defaultPreferences;
-    const parsed = JSON.parse(stored) as Partial<AppPreferences>;
+    const parsed = (JSON.parse(stored) ?? {}) as Partial<Record<keyof AppPreferences, unknown>>;
+    const flag = (value: unknown, fallback: boolean) => typeof value === "boolean" ? value : fallback;
     return {
-      ...defaultPreferences,
-      ...parsed,
+      zoom: Math.round(boundedWidth(parsed.zoom, defaultPreferences.zoom, 40, 150)),
+      showThumbnails: flag(parsed.showThumbnails, defaultPreferences.showThumbnails),
+      documentsPanelCollapsed: flag(parsed.documentsPanelCollapsed, defaultPreferences.documentsPanelCollapsed),
+      thumbnailsPanelCollapsed: flag(parsed.thumbnailsPanelCollapsed, defaultPreferences.thumbnailsPanelCollapsed),
       documentsPanelWidth: boundedWidth(parsed.documentsPanelWidth, defaultPreferences.documentsPanelWidth, 180, 420),
       thumbnailsPanelWidth: boundedWidth(parsed.thumbnailsPanelWidth, defaultPreferences.thumbnailsPanelWidth, 140, 340),
     };

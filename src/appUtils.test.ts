@@ -37,6 +37,15 @@ describe("appUtils", () => {
     });
   });
 
+  it("ignores invalid saved zoom and flags", () => {
+    localStorage.setItem("solutionpdf.preferences", JSON.stringify({ zoom: "x", showThumbnails: "no" }));
+    expect(readPreferences()).toMatchObject({ zoom: 100, showThumbnails: true });
+    localStorage.setItem("solutionpdf.preferences", JSON.stringify({ zoom: 5000 }));
+    expect(readPreferences().zoom).toBe(150);
+    localStorage.setItem("solutionpdf.preferences", "null");
+    expect(readPreferences()).toEqual(defaultPreferences);
+  });
+
   it("handles invalid saved signatures without breaking startup", () => {
     localStorage.setItem("solutionpdf.signatures", "{invalid");
     expect(readSavedSignatures()).toEqual([]);
@@ -48,5 +57,7 @@ describe("appUtils", () => {
     expect(errorMessage({ message: "falló" })).toBe("falló");
     expect(errorMessage({ reason: "falló" })).toBe("Ocurrió un error inesperado.");
     expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 MB");
   });
 });

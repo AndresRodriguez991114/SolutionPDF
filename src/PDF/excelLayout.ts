@@ -158,7 +158,7 @@ export function buildExcelPageRows(items: ExcelTextItem[]): ExcelPageRows {
 
   const columnCount = Math.max(1, ...blocks.map((block) => Math.max(...block.rows.map((row) => row.length))));
   const columnWidths = Array.from({ length: columnCount }, (_, column) =>
-    Math.max(10, Math.min(60, ...blocks.flatMap((block) =>
-      block.rows.map((row) => (row[column]?.text.length ?? 0) + 2)))));
+    Math.max(10, Math.min(60, Math.max(0, ...blocks.flatMap((block) =>
+      block.rows.map((row) => (row[column]?.text.length ?? 0) + 2))))));
   return { blocks, columnWidths, detectedTable: blocks.some((block) => block.type === "table") };
 }

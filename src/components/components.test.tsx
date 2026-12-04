@@ -177,6 +177,7 @@ describe("Toolbar", () => {
 describe("PagesPanel", () => {
   const baseProps = {
     fileName: undefined,
+    activePath: undefined,
     onOpenPdf: vi.fn(),
     recentFiles: ["C:\\documentos\\informe.pdf", "C:\\documentos\\factura.pdf"],
     onSelectFile: vi.fn(),
@@ -206,6 +207,26 @@ describe("PagesPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /informe\.pdf/ }));
 
     expect(onSelectFile).toHaveBeenCalledWith("C:\\documentos\\informe.pdf");
+  });
+});
+
+describe("PagesPanel activo", () => {
+  it("marca solo el archivo abierto aunque otro tenga el mismo nombre", () => {
+    render(<PagesPanel
+      fileName="informe.pdf"
+      activePath="c:/Documentos/informe.pdf"
+      onOpenPdf={vi.fn()}
+      recentFiles={["C:\\documentos\\informe.pdf", "D:\\copias\\informe.pdf"]}
+      onSelectFile={vi.fn()}
+      searchRequest={0}
+      collapsed={false}
+      width={258}
+      onToggleCollapsed={vi.fn()}
+      onResize={vi.fn()}
+    />);
+
+    const rows = screen.getAllByRole("button", { name: /informe\.pdf/ });
+    expect(rows.map((row) => row.classList.contains("active"))).toEqual([true, false]);
   });
 });
 

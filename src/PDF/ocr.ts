@@ -1,6 +1,6 @@
 import { createWorker } from "tesseract.js";
 
-import type { RawItem } from "./wordLayout";
+import { sanitizeText, type RawItem } from "./wordLayout";
 
 let workerPromise: Promise<Tesseract.Worker> | null = null;
 
@@ -50,7 +50,7 @@ export async function recognizeOcrItems(
           const lineHeight = Math.max(1, (line.bbox.y1 - line.bbox.y0) / scale);
           const size = Math.max(6, lineHeight * 0.85);
           for (const word of line.words) {
-            const text = word.text?.trim();
+            const text = sanitizeText(word.text ?? "").trim();
             if (!text) continue;
             const width = Math.max(1, (word.bbox.x1 - word.bbox.x0) / scale);
             items.push({

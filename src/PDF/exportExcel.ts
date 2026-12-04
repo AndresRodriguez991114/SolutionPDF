@@ -2,7 +2,7 @@ import type { CellValue, Worksheet } from "exceljs";
 import { pdfjs } from "react-pdf";
 
 import { recognizeOcrItems } from "./ocr";
-import { genericFamily, resolveFont } from "./wordLayout";
+import { genericFamily, resolveFont, sanitizeText, uprightPosition } from "./wordLayout";
 import {
   buildExcelPageRows,
   type ExcelCell,
@@ -60,15 +60,19 @@ async function extractPageItems(page: any, viewport: any): Promise<{ items: Exce
   const items: ExcelTextItem[] = [];
 
   for (const entry of content.items as any[]) {
-    if (typeof entry?.str !== "string" || entry.str.trim().length === 0) continue;
+    if (typeof entry?.str !== "string") continue;
+    const str = sanitizeText(entry.str);
+    if (str.trim().length === 0) continue;
     const matrix = pdfjs.Util.transform(viewport.transform, entry.transform) as number[];
     const angle = Math.abs(Math.atan2(matrix[1], matrix[0]));
     if (angle > 0.22 && Math.abs(Math.PI - angle) > 0.22) continue;
 
     const viewportScale = Math.hypot(viewport.transform[0], viewport.transform[1]);
     const width = Math.max(0.1, viewportScale * Math.abs(entry.width));
-    const x = matrix[4];
-    const y = viewport.height - matrix[5];
+    const size = Math.max(5, Math.hypot(matrix[2], matrix[3]) || entry.height || 10);
+    const upright = uprightPosition(matrix, width, size);
+    const x = upright.x;
+    const y = viewport.height - upright.baseline;
     const centerX = x + width / 2;
     const centerY = viewport.height - y;
     const link = links.find((area: { left: number; right: number; top: number; bottom: number }) =>
@@ -88,13 +92,13 @@ async function extractPageItems(page: any, viewport: any): Promise<{ items: Exce
     if (!known && rawFontName) substitutedFonts.add(rawFontName);
 
     items.push({
-      text: entry.str,
+      text: str,
       x,
       y,
       width,
-      size: Math.max(5, Math.hypot(matrix[2], matrix[3]) || entry.height || 10),
-      bold: /bold|black|heavy|semibold/i.test(fontName ?? ""),
-      italic: /italic|oblique/i.test(fontName ?? ""),
+      size,
+      bold: /bold|black|heavy|semibold/i.test(rawFontName ?? ""),
+      italic: /italic|oblique/i.test(rawFontName ?? ""),
       font: fontName || "Arial",
       link,
     });
@@ -139,16 +143,25 @@ function safeSheetName(pageNumber: number): string {
   return `Página ${pageNumber}`.slice(0, 31);
 }
 
-function tryNumber(text: string): { value: number; format?: string } | null {
+// Excel guarda los números como doble precisión: más de 15 dígitos se redondean.
+const MAX_EXACT_DIGITS = 15;
+
+export function tryNumber(text: string): { value: number; format?: string } | null {
   const trimmed = text.trim();
   if (/^0\d+/.test(trimmed)) return null;
-  const percent = trimmed.endsWith("%");
+  const percent = /\s*%$/.test(trimmed);
   const currency = trimmed.match(/^[€$£¥]\s*|\s*[€$£¥]$/)?.[0]?.trim();
   let numeric = trimmed
     .replace(/^[€$£¥]\s*|\s*[€$£¥]$/g, "")
-    .replace(/\s/g, "")
-    .replace(/%$/, "");
+    .replace(/\s*%$/, "");
+  // Los espacios solo valen como separador de miles en grupos de tres ("1 234 567").
+  // Así, teléfonos como "300 123 4567" o códigos con espacios quedan como texto.
+  if (/\s/.test(numeric)) {
+    if (!/^[+-]?\d{1,3}(?:[\s  ]\d{3})+(?:[.,]\d+)?$/.test(numeric)) return null;
+    numeric = numeric.replace(/[\s  ]/g, "");
+  }
   if (!/^[+-]?(?:\d+|\d{1,3}(?:[.,]\d{3})+)(?:[.,]\d+)?$/.test(numeric)) return null;
+  if ((numeric.match(/\d/g)?.length ?? 0) > MAX_EXACT_DIGITS) return null;
 
   const lastComma = numeric.lastIndexOf(",");
   const lastDot = numeric.lastIndexOf(".");
@@ -177,6 +190,17 @@ function tryNumber(text: string): { value: number; format?: string } | null {
   return { value, format: decimalSeparator ? "#,##0.00" : "#,##0" };
 }
 
+// Excel compara los nombres de columna de una tabla sin distinguir mayúsculas: deben ser únicos.
+export function uniqueColumnNames(headers: string[]): string[] {
+  const used = new Set<string>();
+  return headers.map((heading) => {
+    let name = heading;
+    for (let suffix = 2; used.has(name.toLocaleLowerCase()); suffix += 1) name = `${heading} ${suffix}`;
+    used.add(name.toLocaleLowerCase());
+    return name;
+  });
+}
+
 function valueForCell(cell: ExcelCell): { value: CellValue; format?: string } {
   const link = safeUrl(cell.link);
   if (link) return { value: { text: cell.text, hyperlink: link, tooltip: link } };
@@ -184,9 +208,18 @@ function valueForCell(cell: ExcelCell): { value: CellValue; format?: string } {
   return numeric ? numeric : { value: cell.text };
 }
 
-function styleCell(worksheet: Worksheet, row: number, column: number, source: ExcelCell, boldOverride = false): void {
+function styleCell(
+  worksheet: Worksheet,
+  row: number,
+  column: number,
+  source: ExcelCell,
+  header?: string
+): void {
   const cell = worksheet.getCell(row, column);
-  const { value, format } = valueForCell(source);
+  // En el encabezado de una tabla, la celda debe contener exactamente el nombre de la columna
+  // de la tabla (texto); si no coincide, Excel pide reparar el archivo al abrirlo.
+  const { value, format } = header !== undefined ? { value: header, format: undefined } : valueForCell(source);
+  const boldOverride = header !== undefined;
   cell.value = value;
   cell.font = {
     name: source.font,
@@ -239,8 +272,7 @@ function createWorksheet(ExcelJS: typeof import("exceljs"), workbook: InstanceTy
       const heading = block.rows[0]?.[column]?.text.trim();
       return heading || `Columna ${column + 1}`;
     });
-    const uniqueHeaders = headers.map((heading, index) =>
-      headers.indexOf(heading) === index ? heading : `${heading} ${index + 1}`);
+    const uniqueHeaders = uniqueColumnNames(headers);
     const tableRows = block.rows.slice(1).map((row) =>
       Array.from({ length: columnCount }, (_, column) => row[column] ? valueForCell(row[column]).value : null));
     const refRow = worksheet.rowCount + 1;
@@ -259,7 +291,7 @@ function createWorksheet(ExcelJS: typeof import("exceljs"), workbook: InstanceTy
         refRow + rowIndex,
         column + 1,
         cell,
-        rowIndex === 0
+        rowIndex === 0 ? uniqueHeaders[column] : undefined
       ));
     });
   }

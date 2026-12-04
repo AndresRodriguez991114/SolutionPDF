@@ -1,6 +1,7 @@
 import { Packer } from "docx";
 import { pdfjs } from "react-pdf";
 
+import { PNG_PAGE_LIMIT } from "./exportPowerPoint";
 import { recognizeOcrItems } from "./ocr";
 import { buildDocument, buildSection, type PageImage, type WordExportMode } from "./wordDocx";
 import {
@@ -8,6 +9,8 @@ import {
   genericFamily,
   resolveDocument,
   resolveFont,
+  sanitizeText,
+  uprightPosition,
   type RawItem,
 } from "./wordLayout";
 
@@ -114,16 +117,19 @@ async function collectTextItems(page: any, pageHeight: number, viewport: any) {
   const substitutedFonts = new Set<string>();
 
   for (const entry of content.items as any[]) {
-    if (typeof entry?.str !== "string" || entry.str.length === 0) continue;
+    if (typeof entry?.str !== "string") continue;
+    const str = sanitizeText(entry.str);
+    if (str.length === 0) continue;
     const matrix = pdfjs.Util.transform(viewport.transform, entry.transform) as number[];
     const angle = Math.abs(Math.atan2(matrix[1], matrix[0]));
     const rotated = angle > 0.22 && Math.abs(Math.PI - angle) > 0.22;
     if (rotated) continue;
 
-    const x = matrix[4];
-    const y = pageHeight - matrix[5];
     const width = Math.max(0.1, Math.abs(entry.width));
     const size = Math.max(5, Math.hypot(matrix[2], matrix[3]) || entry.height || 10);
+    const upright = uprightPosition(matrix, width, size);
+    const x = upright.x;
+    const y = pageHeight - upright.baseline;
     const style = content.styles[entry.fontName];
 
     let rawFontName: string | undefined;
@@ -144,7 +150,7 @@ async function collectTextItems(page: any, pageHeight: number, viewport: any) {
       && centerYViewport >= candidate.y0 && centerYViewport <= candidate.y1)?.link;
 
     items.push({
-      str: entry.str,
+      str,
       x,
       y,
       width,
@@ -330,7 +336,8 @@ export async function exportPdfToWord(bytes: Uint8Array, options: WordExportOpti
         models.push(model);
 
         if (needsImage) {
-          const type = mode === "image" ? "png" : "jpg";
+          // En documentos largos, PNG agotaría la memoria: todas las imágenes se guardan hasta el final.
+          const type = mode === "image" && pages.length <= PNG_PAGE_LIMIT ? "png" : "jpg";
           const data = await asMimeImage(imageCanvas, type === "png" ? "image/png" : "image/jpeg", type === "jpg" ? selected.jpeg : undefined);
           images.set(pageNumber, { data, type });
         }

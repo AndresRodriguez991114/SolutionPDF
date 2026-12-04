@@ -12,6 +12,7 @@ import SidebarResizeHandle from "./SidebarResizeHandle";
 
 interface PagesPanelProps {
   fileName: string | undefined;
+  activePath: string | undefined;
   onOpenPdf: () => void;
   recentFiles: string[];
   onSelectFile: (path: string) => void;
@@ -22,8 +23,16 @@ interface PagesPanelProps {
   onResize: (delta: number) => void;
 }
 
+// Windows no distingue mayúsculas ni el tipo de barra en las rutas.
+function samePath(left: string, right: string | undefined): boolean {
+  if (!right) return false;
+  const normalize = (value: string) => value.replace(/\//g, "\\").toLowerCase();
+  return normalize(left) === normalize(right);
+}
+
 function PagesPanel({
   fileName,
+  activePath,
   onOpenPdf,
   recentFiles,
   onSelectFile,
@@ -104,7 +113,7 @@ function PagesPanel({
           <button
             type="button"
             key={path}
-            className={`document-row ${name === fileName ? "active" : ""}`}
+            className={`document-row ${samePath(path, activePath) ? "active" : ""}`}
             title={path}
             onClick={() => onSelectFile(path)}
           >

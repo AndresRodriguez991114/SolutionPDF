@@ -26,7 +26,7 @@ vi.mock("react-pdf", () => ({
   },
 }));
 
-import { exportPdfToExcel } from "./exportExcel";
+import { exportPdfToExcel, tryNumber, uniqueColumnNames } from "./exportExcel";
 
 describe("exportPdfToExcel", () => {
   beforeEach(() => {
@@ -100,6 +100,19 @@ describe("exportPdfToExcel", () => {
     expect(result.substitutedFonts).toContain("UnlistedReportFont");
   });
 
+  it("escribe los encabezados de tabla como texto igual al nombre de columna y detecta negrita", async () => {
+    mocks.fontName = "ABCDEF+Arial-BoldMT";
+    const result = await exportPdfToExcel(new Uint8Array([1]));
+    const workbook = new ExcelJS.Workbook();
+    const workbookBytes = Buffer.from(result.bytes) as unknown as Parameters<typeof workbook.xlsx.load>[0];
+    await workbook.xlsx.load(workbookBytes);
+    const sheet = workbook.getWorksheet("Página 1");
+
+    expect(sheet?.getCell("A2").value).toBe("Producto");
+    expect(sheet?.getCell("A3").font?.bold).toBe(true);
+    expect(sheet?.getColumn(1).width).toBeGreaterThanOrEqual("Más información".length);
+  });
+
   it("rechaza una exportación cancelada antes de empezar", async () => {
     const controller = new AbortController();
     controller.abort();
@@ -107,5 +120,26 @@ describe("exportPdfToExcel", () => {
     await expect(exportPdfToExcel(new Uint8Array([1]), { signal: controller.signal }))
       .rejects.toThrow("Exportación a Excel cancelada");
     expect(mocks.getDocument).not.toHaveBeenCalled();
+  });
+});
+
+describe("tryNumber", () => {
+  it("convierte importes y miles separados por espacios", () => {
+    expect(tryNumber("1 234 567")?.value).toBe(1234567);
+    expect(tryNumber("$ 1.250,50")?.value).toBe(1250.5);
+    expect(tryNumber("15 %")?.value).toBeCloseTo(0.15);
+  });
+
+  it("deja como texto teléfonos, ceros iniciales y números de más de 15 dígitos", () => {
+    expect(tryNumber("300 123 4567")).toBeNull();
+    expect(tryNumber("0123")).toBeNull();
+    expect(tryNumber("4111111111111111")).toBeNull();
+    expect(tryNumber("4111 1111 1111 1111")).toBeNull();
+  });
+});
+
+describe("uniqueColumnNames", () => {
+  it("evita nombres repetidos sin distinguir mayúsculas", () => {
+    expect(uniqueColumnNames(["Total", "total", "Total 2", "Total"])).toEqual(["Total", "total 2", "Total 2 2", "Total 3"]);
   });
 });

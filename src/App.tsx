@@ -1916,6 +1916,7 @@ function App() {
 
         <PagesPanel
           fileName={fileName}
+          activePath={pdfFile ?? undefined}
           onOpenPdf={handleOpenPdf}
           recentFiles={recentFiles}
           onSelectFile={loadDocument}

@@ -2,7 +2,7 @@
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
 use lopdf::{Document as LopdfDocument, EncryptionState, EncryptionVersion, Permissions};
 use pdfium_bundled::pdfium_render::prelude::{
-    PdfPageObjectCommon, PdfPageObjectsCommon, PdfPoints,
+    PdfPage, PdfPageObjectCommon, PdfPageObjectsCommon, PdfPageRenderRotation, PdfPoints,
 };
 use rand::RngExt as _;
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     sync::{Mutex, OnceLock},
 };
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{Emitter, Manager, State};
 
 static PDFIUM: OnceLock<Result<pdfium_bundled::pdfium_render::prelude::Pdfium, String>> =
@@ -44,32 +45,53 @@ fn shared_pdfium() -> Result<&'static pdfium_bundled::pdfium_render::prelude::Pd
     }
 }
 
-#[tauri::command]
-fn save_pdf(path: String, bytes: Vec<u8>) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|error| error.to_string())
-}
-
 fn decode_hex_utf8(encoded: &str) -> Result<String, String> {
-    if encoded.len() % 2 != 0 {
-        return Err("Ruta inválida.".into());
+    if encoded.len() % 2 != 0 || !encoded.is_ascii() {
+        return Err("Valor inválido.".into());
     }
     let mut bytes = Vec::with_capacity(encoded.len() / 2);
     for index in (0..encoded.len()).step_by(2) {
         let piece = &encoded[index..index + 2];
-        let value = u8::from_str_radix(piece, 16).map_err(|_| "Ruta inválida.".to_string())?;
+        let value = u8::from_str_radix(piece, 16).map_err(|_| "Valor inválido.".to_string())?;
         bytes.push(value);
     }
-    String::from_utf8(bytes).map_err(|_| "Ruta inválida.".to_string())
+    String::from_utf8(bytes).map_err(|_| "Valor inválido.".to_string())
+}
+
+/// Valor de una cabecera codificado en hexadecimal (UTF-8). Las cabeceras HTTP
+/// solo admiten ASCII, así que rutas, contraseñas y textos viajan así.
+fn hex_header(request: &Request<'_>, name: &str) -> Result<String, String> {
+    let encoded = request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| format!("Falta el dato {name}."))?;
+    decode_hex_utf8(encoded).map_err(|_| format!("El dato {name} no es válido."))
+}
+
+/// Cuerpo en crudo de la invocación. Enviar los PDF como bytes evita
+/// convertirlos en arreglos JSON de números, lo que en archivos grandes
+/// multiplicaba la memoria y el tiempo.
+fn raw_body<'a>(request: &'a Request<'_>) -> Result<&'a [u8], String> {
+    match request.body() {
+        InvokeBody::Raw(bytes) => Ok(bytes.as_slice()),
+        InvokeBody::Json(_) => Err("Se esperaban bytes en crudo en lugar de JSON.".into()),
+    }
 }
 
 #[tauri::command]
-fn save_binary_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let headers = request.headers();
-    let encoded = headers
-        .get("x-file-path-hex")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| "No se recibió la ruta de destino.".to_string())?;
-    let path = decode_hex_utf8(encoded)?;
+fn read_pdf_file(path: String) -> Result<Response, String> {
+    if !is_pdf_path(&path) {
+        return Err("Solo se pueden abrir archivos PDF.".into());
+    }
+    fs::read(&path)
+        .map(Response::new)
+        .map_err(|error| format!("No se pudo leer el PDF: {error}"))
+}
+
+#[tauri::command]
+fn save_binary_file(request: Request<'_>) -> Result<(), String> {
+    let path = hex_header(&request, "x-file-path-hex")?;
     let output = Path::new(&path);
     let is_supported_export = output
         .extension()
@@ -84,12 +106,7 @@ fn save_binary_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     if !is_supported_export {
         return Err("Solo se permite guardar archivos .pdf, .docx, .xlsx, .pptx o .html con este comando.".into());
     }
-    let bytes = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => bytes.as_slice(),
-        tauri::ipc::InvokeBody::Json(_) => {
-            return Err("El guardado binario recibió un payload JSON en lugar de bytes.".into())
-        }
-    };
+    let bytes = raw_body(&request)?;
     std::fs::write(output, bytes).map_err(|error| error.to_string())
 }
 
@@ -123,10 +140,36 @@ fn open_exported_file(path: String) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[derive(Deserialize)]
 struct ExportFile {
     name: String,
     bytes: Vec<u8>,
+}
+
+/// Desempaqueta los archivos enviados en un solo cuerpo binario. Por cada
+/// archivo: longitud del nombre (u32 LE), nombre UTF-8, longitud de los datos
+/// (u64 LE) y los datos.
+fn unpack_export_files(mut body: &[u8]) -> Result<Vec<ExportFile>, String> {
+    fn take<'a>(body: &mut &'a [u8], length: usize) -> Result<&'a [u8], String> {
+        if body.len() < length {
+            return Err("El paquete de archivos exportados está incompleto.".into());
+        }
+        let (head, tail) = body.split_at(length);
+        *body = tail;
+        Ok(head)
+    }
+
+    let mut files = Vec::new();
+    while !body.is_empty() {
+        let name_length = u32::from_le_bytes(take(&mut body, 4)?.try_into().unwrap()) as usize;
+        let name = String::from_utf8(take(&mut body, name_length)?.to_vec())
+            .map_err(|_| "El nombre de un archivo exportado no es válido.".to_string())?;
+        let data_length = u64::from_le_bytes(take(&mut body, 8)?.try_into().unwrap());
+        let data_length = usize::try_from(data_length)
+            .map_err(|_| "Un archivo exportado es demasiado grande.".to_string())?;
+        let bytes = take(&mut body, data_length)?.to_vec();
+        files.push(ExportFile { name, bytes });
+    }
+    Ok(files)
 }
 
 fn save_export_files(directory: &Path, files: Vec<ExportFile>) -> Result<Vec<String>, String> {
@@ -204,12 +247,45 @@ fn rollback_export_files(paths: &[PathBuf]) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_page_exports(directory: String, files: Vec<ExportFile>) -> Result<Vec<String>, String> {
+fn save_page_exports(request: Request<'_>) -> Result<Vec<String>, String> {
+    let directory = hex_header(&request, "x-directory-hex")?;
+    let files = unpack_export_files(raw_body(&request)?)?;
     save_export_files(Path::new(&directory), files)
 }
 
 #[tauri::command]
-fn unlock_pdf(bytes: Vec<u8>, password: String) -> Result<Vec<u8>, String> {
+fn unlock_pdf(request: Request<'_>) -> Result<Response, String> {
+    let password = hex_header(&request, "x-password-hex")?;
+    unlock_pdf_bytes(raw_body(&request)?.to_vec(), password).map(Response::new)
+}
+
+#[tauri::command]
+fn protect_pdf(request: Request<'_>) -> Result<Response, String> {
+    let password = hex_header(&request, "x-password-hex")?;
+    protect_pdf_bytes(raw_body(&request)?, password).map(Response::new)
+}
+
+#[tauri::command]
+fn replace_pdf_text(request: Request<'_>) -> Result<Response, String> {
+    let page_number = hex_header(&request, "x-page-number-hex")?
+        .parse::<i32>()
+        .map_err(|_| "La página seleccionada no es válida.".to_string())?;
+    let selection_rects: Vec<SelectionRect> =
+        serde_json::from_str(&hex_header(&request, "x-selection-rects-hex")?)
+            .map_err(|_| "La selección de texto no es válida.".to_string())?;
+    let selected_text = hex_header(&request, "x-selected-text-hex")?;
+    let replacement_text = hex_header(&request, "x-replacement-text-hex")?;
+    replace_pdf_text_bytes(
+        raw_body(&request)?.to_vec(),
+        page_number,
+        selection_rects,
+        selected_text,
+        replacement_text,
+    )
+    .map(Response::new)
+}
+
+fn unlock_pdf_bytes(bytes: Vec<u8>, password: String) -> Result<Vec<u8>, String> {
     let pdfium = shared_pdfium()?;
     let source = pdfium
         .load_pdf_from_byte_vec(bytes, Some(&password))
@@ -227,15 +303,14 @@ fn unlock_pdf(bytes: Vec<u8>, password: String) -> Result<Vec<u8>, String> {
     unlocked.save_to_bytes().map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-fn protect_pdf(bytes: Vec<u8>, password: String) -> Result<Vec<u8>, String> {
+fn protect_pdf_bytes(bytes: &[u8], password: String) -> Result<Vec<u8>, String> {
     if password.chars().count() < 8 || password.len() > 127 {
         return Err(
             "La contraseña debe tener al menos 8 caracteres y no superar 127 bytes UTF-8.".into(),
         );
     }
 
-    let mut document = LopdfDocument::load_mem(&bytes)
+    let mut document = LopdfDocument::load_mem(bytes)
         .map_err(|error| format!("No se pudo preparar el PDF: {error}"))?;
     if document.is_encrypted() {
         return Err("El PDF debe estar desbloqueado antes de protegerlo.".into());
@@ -342,13 +417,83 @@ fn shift_following_text_on_same_line(
     }
 }
 
+/// Página tal como la muestra el visor: el CropBox (recortado al MediaBox) en
+/// espacio de usuario y el giro /Rotate. Las selecciones llegan normalizadas
+/// sobre esa vista, con (0, 0) arriba a la izquierda.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PageView {
+    left: f32,
+    bottom: f32,
+    right: f32,
+    top: f32,
+    rotation: u16,
+}
+
+impl PageView {
+    /// Punto del PDF (espacio de usuario) → punto normalizado de la vista.
+    fn to_view(&self, x: f32, y: f32) -> (f32, f32) {
+        let width = self.right - self.left;
+        let height = self.top - self.bottom;
+        match self.rotation {
+            90 => ((y - self.bottom) / height, (x - self.left) / width),
+            180 => ((self.right - x) / width, (y - self.bottom) / height),
+            270 => ((self.top - y) / height, (self.right - x) / width),
+            _ => ((x - self.left) / width, (self.top - y) / height),
+        }
+    }
+
+    /// Rectángulo del PDF → (izquierda, arriba, derecha, abajo) normalizados en la vista.
+    fn rect_to_view(&self, left: f32, bottom: f32, right: f32, top: f32) -> (f32, f32, f32, f32) {
+        let (u1, v1) = self.to_view(left, bottom);
+        let (u2, v2) = self.to_view(right, top);
+        (u1.min(u2), v1.min(v2), u1.max(u2), v1.max(v2))
+    }
+}
+
+fn page_view(page: &PdfPage<'_>) -> PageView {
+    let rotation = match page.rotation() {
+        Ok(PdfPageRenderRotation::Degrees90) => 90,
+        Ok(PdfPageRenderRotation::Degrees180) => 180,
+        Ok(PdfPageRenderRotation::Degrees270) => 270,
+        _ => 0,
+    };
+    // FPDF_GetPageBoundingBox: intersección del CropBox y el MediaBox, igual
+    // que el área que dibuja pdf.js.
+    let bounds = page
+        .boundaries()
+        .bounding()
+        .or_else(|_| page.boundaries().media())
+        .map(|boundary| boundary.bounds)
+        .ok()
+        .filter(|rect| rect.width().value > 0.0 && rect.height().value > 0.0);
+    match bounds {
+        Some(rect) => PageView {
+            left: rect.left().value,
+            bottom: rect.bottom().value,
+            right: rect.right().value,
+            top: rect.top().value,
+            rotation,
+        },
+        None => {
+            // width()/height() de PDFium ya vienen girados.
+            let (width, height) = if rotation % 180 == 0 {
+                (page.width().value, page.height().value)
+            } else {
+                (page.height().value, page.width().value)
+            };
+            PageView { left: 0.0, bottom: 0.0, right: width, top: height, rotation }
+        }
+    }
+}
+
 fn left_shift_to_fit_page(
     original_left: f32,
     updated_right: f32,
     previous_right: Option<f32>,
     following_right: Option<f32>,
     growth: f32,
-    page_width: f32,
+    page_left: f32,
+    page_right: f32,
 ) -> Result<f32, String> {
     const MAX_ALIGNMENT_SHIFT: f32 = 4.0;
 
@@ -356,12 +501,12 @@ fn left_shift_to_fit_page(
         .map(|right| right + growth)
         .unwrap_or(updated_right)
         .max(updated_right);
-    let overflow = (line_right - (page_width - 2.0)).max(0.0);
+    let overflow = (line_right - (page_right - 2.0)).max(0.0);
     if overflow == 0.0 {
         return Ok(0.0);
     }
 
-    let available_space = (original_left - previous_right.unwrap_or(0.0) - 2.0)
+    let available_space = (original_left - previous_right.unwrap_or(page_left) - 2.0)
         .max(0.0)
         .min(MAX_ALIGNMENT_SHIFT);
     if overflow > available_space {
@@ -371,8 +516,7 @@ fn left_shift_to_fit_page(
     Ok(overflow)
 }
 
-#[tauri::command]
-fn replace_pdf_text(
+fn replace_pdf_text_bytes(
     bytes: Vec<u8>,
     page_number: i32,
     selection_rects: Vec<SelectionRect>,
@@ -395,8 +539,7 @@ fn replace_pdf_text(
         .pages_mut()
         .get(page_number - 1)
         .map_err(|error| error.to_string())?;
-    let page_width = page.width().value;
-    let page_height = page.height().value;
+    let view = page_view(&page);
     let objects = page.objects_mut();
     let mut best_match: Option<(usize, String, f32)> = None;
 
@@ -416,10 +559,12 @@ fn replace_pdf_text(
             continue;
         };
         let bounds = bounds.to_rect();
-        let object_left = bounds.left().value / page_width;
-        let object_right = bounds.right().value / page_width;
-        let object_top = 1.0 - bounds.top().value / page_height;
-        let object_bottom = 1.0 - bounds.bottom().value / page_height;
+        let (object_left, object_top, object_right, object_bottom) = view.rect_to_view(
+            bounds.left().value,
+            bounds.bottom().value,
+            bounds.right().value,
+            bounds.top().value,
+        );
 
         let overlap = selection_rects
             .iter()
@@ -499,7 +644,8 @@ fn replace_pdf_text(
         previous_right,
         following_right,
         updated_bounds.right().value - original_right,
-        page_width,
+        view.left,
+        view.right,
     )?;
     if left_shift > 0.0 {
         object
@@ -585,7 +731,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            save_pdf,
+            read_pdf_file,
             save_binary_file,
             save_page_exports,
             open_exported_file,
@@ -601,8 +747,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        left_shift_to_fit_page, protect_pdf, replace_pdf_text, save_export_files, shared_pdfium,
-        shift_following_text_on_same_line, unlock_pdf, ExportFile, SelectionRect,
+        left_shift_to_fit_page, protect_pdf_bytes, replace_pdf_text_bytes, save_export_files,
+        shared_pdfium, shift_following_text_on_same_line, unlock_pdf_bytes, unpack_export_files, ExportFile,
+        PageView, SelectionRect,
     };
     use pdfium_bundled::pdfium_render::prelude::PdfPageObjectsCommon;
     use std::fs;
@@ -668,6 +815,10 @@ mod tests {
     }
 
     fn minimal_text_pdf_at(text_x: i32) -> Vec<u8> {
+        minimal_text_pdf_with(text_x, "")
+    }
+
+    fn minimal_text_pdf_with(text_x: i32, page_extra: &str) -> Vec<u8> {
         let content = format!("BT /F1 12 Tf {text_x} 700 Td (old value) Tj ET");
         let stream = format!(
             "<< /Length {} >>\nstream\n{}\nendstream",
@@ -677,7 +828,7 @@ mod tests {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {page_extra} /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
             stream,
         ];
@@ -712,7 +863,7 @@ mod tests {
 
     #[test]
     fn copies_pdfium_document_pages_into_an_editable_pdf() {
-        let bytes = unlock_pdf(minimal_text_pdf(), String::new()).unwrap();
+        let bytes = unlock_pdf_bytes(minimal_text_pdf(), String::new()).unwrap();
         let document = shared_pdfium()
             .unwrap()
             .load_pdf_from_byte_vec(bytes, None)
@@ -751,7 +902,7 @@ mod tests {
         // PDF con contraseña de propietario pero sin contraseña de apertura:
         // cualquier visor lo abre sin preguntar, así que la app también debe.
         let restricted = encrypt_with_passwords(minimal_text_pdf(), "", "owner-secret");
-        let bytes = unlock_pdf(restricted, String::new())
+        let bytes = unlock_pdf_bytes(restricted, String::new())
             .expect("a PDF without an open password should unlock with an empty password");
         let document = shared_pdfium()
             .unwrap()
@@ -770,7 +921,7 @@ mod tests {
         damaged.truncate(xref);
         damaged.extend_from_slice(b"xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 99 /Root 1 0 R >>\nstartxref\n9999999\n%%EOF");
 
-        let bytes = unlock_pdf(damaged, String::new())
+        let bytes = unlock_pdf_bytes(damaged, String::new())
             .expect("PDFium should repair a PDF whose cross-reference table is wrong");
         let document = shared_pdfium()
             .unwrap()
@@ -782,7 +933,7 @@ mod tests {
     #[test]
     fn protects_pdf_with_a_password_and_allows_full_access_after_unlocking() {
         let password = "test-password";
-        let protected = protect_pdf(minimal_text_pdf(), password.into()).unwrap();
+        let protected = protect_pdf_bytes(&minimal_text_pdf(), password.into()).unwrap();
         let pdfium = shared_pdfium().unwrap();
 
         assert!(pdfium
@@ -792,14 +943,14 @@ mod tests {
             .load_pdf_from_byte_vec(protected.clone(), Some("wrong-password"))
             .is_err());
 
-        let unlocked = unlock_pdf(protected, password.into()).unwrap();
+        let unlocked = unlock_pdf_bytes(protected, password.into()).unwrap();
         let document = pdfium.load_pdf_from_byte_vec(unlocked, None).unwrap();
         assert_eq!(document.pages().len(), 1);
     }
 
     #[test]
     fn replaces_selected_text_inside_pdf_content() {
-        let updated = replace_pdf_text(
+        let updated = replace_pdf_text_bytes(
             minimal_text_pdf(),
             1,
             vec![SelectionRect {
@@ -838,7 +989,7 @@ mod tests {
 
     #[test]
     fn uses_available_space_before_text_to_fit_the_page_edge() {
-        let shift = left_shift_to_fit_page(500.0, 614.0, Some(450.0), None, 4.0, 612.0)
+        let shift = left_shift_to_fit_page(500.0, 614.0, Some(450.0), None, 4.0, 0.0, 612.0)
             .expect("a small adjustment should preserve paragraph alignment");
 
         assert_eq!(shift, 4.0);
@@ -846,7 +997,7 @@ mod tests {
 
     #[test]
     fn refuses_to_shift_text_into_the_previous_fragment() {
-        let error = left_shift_to_fit_page(500.0, 650.0, Some(480.0), None, 50.0, 612.0)
+        let error = left_shift_to_fit_page(500.0, 650.0, Some(480.0), None, 50.0, 0.0, 612.0)
             .expect_err("the replacement should not overlap preceding text");
 
         assert!(error.contains("alteraría la alineación"));
@@ -854,7 +1005,7 @@ mod tests {
 
     #[test]
     fn fits_downstream_text_as_part_of_the_same_line() {
-        let shift = left_shift_to_fit_page(500.0, 580.0, Some(450.0), Some(605.0), 5.0, 612.0)
+        let shift = left_shift_to_fit_page(500.0, 580.0, Some(450.0), Some(605.0), 5.0, 0.0, 612.0)
             .expect("the complete line should fit after a small adjustment");
 
         assert_eq!(shift, 0.0);
@@ -862,7 +1013,7 @@ mod tests {
 
     #[test]
     fn rejects_edge_replacement_that_would_misalign_the_paragraph() {
-        let error = replace_pdf_text(
+        let error = replace_pdf_text_bytes(
             minimal_text_pdf_at(500),
             1,
             vec![SelectionRect {
@@ -877,5 +1028,65 @@ mod tests {
         .expect_err("a large left shift should not distort the paragraph layout");
 
         assert!(error.contains("alteraría la alineación"));
+    }
+
+    #[test]
+    fn maps_pdf_points_to_the_rotated_view_shown_by_the_viewer() {
+        let view = PageView { left: 0.0, bottom: 0.0, right: 600.0, top: 800.0, rotation: 90 };
+        // Esquina inferior izquierda del PDF = arriba a la izquierda en pantalla.
+        assert_eq!(view.to_view(0.0, 0.0), (0.0, 0.0));
+        assert_eq!(view.to_view(0.0, 800.0), (1.0, 0.0));
+        assert_eq!(view.to_view(600.0, 0.0), (0.0, 1.0));
+
+        let cropped = PageView { left: 50.0, bottom: 100.0, right: 450.0, top: 500.0, rotation: 0 };
+        assert_eq!(cropped.to_view(50.0, 500.0), (0.0, 0.0));
+        assert_eq!(cropped.rect_to_view(50.0, 100.0, 250.0, 300.0), (0.0, 0.5, 0.5, 1.0));
+    }
+
+    #[test]
+    fn replaces_text_selected_on_a_rotated_page() {
+        // Texto en x=72, y≈700 de una página 612x792 con /Rotate 90. En la
+        // vista (792 de ancho, 612 de alto) queda arriba a la derecha:
+        // u ≈ 700/792 ≈ 0.88, v ≈ 72/612 ≈ 0.12 hacia abajo.
+        let updated = replace_pdf_text_bytes(
+            minimal_text_pdf_with(72, "/Rotate 90"),
+            1,
+            vec![SelectionRect { x: 0.86, y: 0.10, width: 0.06, height: 0.15 }],
+            "old".into(),
+            "new".into(),
+        )
+        .expect("the selection on the rotated view should hit the text object");
+
+        let document = shared_pdfium()
+            .unwrap()
+            .load_pdf_from_byte_vec(updated, None)
+            .unwrap();
+        let page = document.pages().get(0).unwrap();
+        let text = page
+            .objects()
+            .iter()
+            .filter_map(|object| object.as_text_object().map(|text| text.text()))
+            .collect::<String>();
+        assert_eq!(text, "new value");
+    }
+
+    #[test]
+    fn unpacks_export_files_sent_as_one_binary_body() {
+        let mut body = Vec::new();
+        for (name, data) in [("uno.pdf", &b"%PDF-1"[..]), ("dós.png", &b""[..])] {
+            body.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            body.extend_from_slice(data);
+        }
+
+        let files = unpack_export_files(&body).expect("valid package");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "uno.pdf");
+        assert_eq!(files[0].bytes, b"%PDF-1");
+        assert_eq!(files[1].name, "dós.png");
+        assert!(files[1].bytes.is_empty());
+
+        assert!(unpack_export_files(&body[..body.len() - 3]).is_err());
     }
 }

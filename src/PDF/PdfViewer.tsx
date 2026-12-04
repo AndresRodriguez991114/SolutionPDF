@@ -19,7 +19,7 @@ import {
 import PdfThumbnail from "./PdfThumbnail";
 import SidebarResizeHandle from "../components/SidebarResizeHandle";
 import { updateThumbnailSelection } from "./pageSelection";
-import type { PageAction } from "./pdfUtils";
+import { annotationFontSize, type PageAction } from "./pdfUtils";
 import type {
   NormalizedRect,
   PageImageFormat,
@@ -98,11 +98,32 @@ function escapeHtml(value: string): string {
   })[character] || character);
 }
 
-function highlightSearchText(text: string, query: string): string {
-  const safeText = escapeHtml(text);
-  const safeQuery = escapeHtml(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (!safeQuery) return safeText;
-  return safeText.replace(new RegExp(safeQuery, "gi"), '<mark class="pdf-search-highlight">$&</mark>');
+export function highlightSearchText(text: string, query: string): string {
+  const needle = query.trim();
+  if (!needle) return escapeHtml(text);
+  // Se busca sobre el texto original y luego se escapa cada trozo; buscar en el
+  // texto ya escapado marcaba dentro de las entidades ("amp" en "&amp;").
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  let html = "";
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    html += escapeHtml(text.slice(last, start));
+    html += `<mark class="pdf-search-highlight">${escapeHtml(match[0])}</mark>`;
+    last = start + match[0].length;
+  }
+  return html + escapeHtml(text.slice(last));
+}
+
+/** Tamaño en píxeles del texto de una anotación, igual al que tendrá en el PDF. */
+export function annotationFontSizePx(
+  heightRatio: number,
+  pageSize: { width: number; height: number } | undefined,
+  renderedWidthPx: number
+): number {
+  if (!pageSize) return Math.max(9, heightRatio * renderedWidthPx * 1.2 * 0.72);
+  const pixelsPerPoint = renderedWidthPx / pageSize.width;
+  return annotationFontSize(heightRatio, pageSize.height) * pixelsPerPoint;
 }
 
 function PdfViewer({
@@ -203,6 +224,9 @@ function PdfViewer({
     resize: boolean;
     signature: boolean;
   } | null>(null);
+  // Tamaño de cada página tal como se ve (girada), en puntos. Sirve para que
+  // el texto de las anotaciones tenga en pantalla el mismo tamaño que en el PDF.
+  const [pageSizes, setPageSizes] = useState<Record<number, { width: number; height: number }>>({});
   const [annotationPreview, setAnnotationPreview] = useState<{
     id: string;
     x: number;
@@ -621,9 +645,8 @@ function PdfViewer({
     const pageNumber = contextMenu.pageNumber;
     onPageAction(action, pageNumber);
     setContextMenu(null);
-    if (action === "move-up") onCurrentPageChange(Math.max(1, pageNumber - 1));
-    if (action === "move-down") onCurrentPageChange(Math.min(numPages, pageNumber + 1));
-    if (action === "delete") onCurrentPageChange(Math.max(1, Math.min(pageNumber, numPages - 1)));
+    // La página actual la ajusta App cuando la acción termina (y, al eliminar,
+    // solo si se confirma).
   }
 
   function beginAnnotationDrag(
@@ -1099,6 +1122,12 @@ function PdfViewer({
                     customTextRenderer={searchPageNumbers.has(pageNumber) ? ({ str }) => highlightSearchText(str, pdfSearchText) : undefined}
                     onRenderError={onPageRenderError}
                     onRenderSuccess={() => onPageRenderSuccess(pageNumber)}
+                    onLoadSuccess={(page) => {
+                      const { width, height } = page.getViewport({ scale: 1 });
+                      setPageSizes((sizes) => sizes[pageNumber]?.width === width && sizes[pageNumber]?.height === height
+                        ? sizes
+                        : { ...sizes, [pageNumber]: { width, height } });
+                    }}
                   />
                   {pageAnnotations.flatMap((annotation) =>
                     annotation.kind === "text"
@@ -1128,7 +1157,7 @@ function PdfViewer({
                           top: `${position.y * 100}%`,
                           width: `${position.width * 100}%`,
                           height: `${position.height * 100}%`,
-                          fontSize: `${Math.max(9, position.height * 900 * 0.72)}px`,
+                          fontSize: `${annotationFontSizePx(position.height, pageSizes[pageNumber], 750 * zoom / 100)}px`,
                         }}
                         onPointerDown={(event) => beginAnnotationDrag(event, annotation)}
                         onPointerMove={moveAnnotationPointer}

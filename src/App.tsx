@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { confirm, open, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -56,6 +56,7 @@ import {
   splitPdfByRanges,
   splitPdfIntoPages,
   compressPdf,
+  findUnsupportedCharacters,
   type PdfAnnotation,
   type NormalizedRect,
   type PageAction,
@@ -65,12 +66,25 @@ import {
 } from "./PDF/pdfUtils";
 import type { PdfTool } from "./components/Toolbar";
 import {
+  protectPdf,
+  readPdfFile,
+  replacePdfText,
+  savePageExports,
+  unlockPdf,
+  writeFileBytes,
+} from "./native";
+import {
   errorMessage,
   formatBytes,
   readPreferences,
   readRecentFiles,
   readSavedSignatures,
 } from "./appUtils";
+
+interface HistoryState {
+  bytes: Uint8Array;
+  annotations: PdfAnnotation[];
+}
 
 interface EditablePdfSnapshot {
   path: string;
@@ -190,10 +204,12 @@ function App() {
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [documentRevision, setDocumentRevision] = useState(0);
   const pdfBytesRef = useRef<Uint8Array | null>(null);
-  const undoStack = useRef<Uint8Array[]>([]);
-  const redoStack = useRef<Uint8Array[]>([]);
-  const annotationUndoStack = useRef<PdfAnnotation[][]>([]);
-  const annotationRedoStack = useRef<PdfAnnotation[][]>([]);
+  // Un solo historial con el estado completo (bytes + anotaciones editables):
+  // deshacer sigue el orden real de los cambios, sean del PDF o de anotaciones.
+  // Los cambios de anotaciones reutilizan la misma referencia de bytes.
+  const undoStack = useRef<HistoryState[]>([]);
+  const redoStack = useRef<HistoryState[]>([]);
+  const annotationsRef = useRef<PdfAnnotation[]>([]);
   const menuRef = useRef<HTMLElement>(null);
   const [recentFiles, setRecentFiles] = useState(readRecentFiles);
   const [pageCount, setPageCount] = useState(0);
@@ -204,7 +220,11 @@ function App() {
   const [closeConfirmationOpen, setCloseConfirmationOpen] = useState(false);
   const closeApprovedRef = useRef(false);
   const [menu, setMenu] = useState<AppMenu | null>(null);
-  const [dialog, setDialog] = useState<{ title: string; body: string } | null>(null);
+  // Cola de avisos: si una operación lanza varios seguidos se muestran todos,
+  // uno tras otro, en lugar de que el último tape a los anteriores.
+  const [dialogs, setDialogs] = useState<Array<{ title: string; body: string }>>([]);
+  const dialog = dialogs[0] ?? null;
+  const dismissDialog = () => setDialogs((queue) => queue.slice(1));
   const [pdfPasswordDialog, setPdfPasswordDialog] = useState<PdfPasswordDialog | null>(null);
   const pdfPasswordResolverRef = useRef<((password: string | null) => void) | null>(null);
   const [pdfProtectionDialog, setPdfProtectionDialog] = useState<PdfProtectionDialog | null>(null);
@@ -293,7 +313,7 @@ function App() {
   }
 
   function notify(title: string, body: string) {
-    setDialog({ title, body });
+    setDialogs((queue) => [...queue, { title, body }]);
   }
 
   function updatePreferences(update: Partial<typeof preferences>) {
@@ -312,46 +332,55 @@ function App() {
     });
   }
 
+  function replaceAnnotations(next: PdfAnnotation[]) {
+    annotationsRef.current = next;
+    setAnnotations(next);
+  }
+
   function resetHistory() {
     undoStack.current = [];
     redoStack.current = [];
-    annotationUndoStack.current = [];
-    annotationRedoStack.current = [];
     setCanUndo(false);
     setCanRedo(false);
     setDirty(false);
-    setAnnotations([]);
+    replaceAnnotations([]);
     setSelectedAnnotationId(null);
   }
 
-  function commitPdfBytes(bytes: Uint8Array, previousBytes = pdfBytesRef.current) {
-    const current = previousBytes;
-    if (current) {
-      undoStack.current.push(new Uint8Array(current));
-      if (undoStack.current.length > 30) undoStack.current.shift();
-    }
+  function rememberCurrentState() {
+    const bytes = pdfBytesRef.current;
+    if (!bytes) return;
+    undoStack.current.push({ bytes, annotations: annotationsRef.current });
+    if (undoStack.current.length > 30) undoStack.current.shift();
     redoStack.current = [];
-    setCanUndo(undoStack.current.length > 0 || annotationUndoStack.current.length > 0);
+    setCanUndo(true);
     setCanRedo(false);
+  }
+
+  /**
+   * Registra un nuevo contenido del PDF. Las operaciones de páginas pasan
+   * `nextAnnotations = []` porque ya incorporaron las anotaciones al PDF; al
+   * deshacerlas vuelven los bytes anteriores con sus anotaciones editables.
+   */
+  function commitPdfBytes(bytes: Uint8Array, nextAnnotations = annotationsRef.current) {
+    rememberCurrentState();
     setDocumentBytes(bytes);
+    replaceAnnotations(nextAnnotations);
+    if (nextAnnotations.length === 0) setSelectedAnnotationId(null);
     setDirty(true);
     setStatus("Cambios sin guardar");
   }
 
   function commitAnnotations(next: PdfAnnotation[]) {
-    annotationUndoStack.current.push(annotations);
-    if (annotationUndoStack.current.length > 30) annotationUndoStack.current.shift();
-    annotationRedoStack.current = [];
-    setAnnotations(next);
-    setCanUndo(true);
-    setCanRedo(false);
+    rememberCurrentState();
+    replaceAnnotations(next);
     setDirty(true);
   }
 
-  async function readPdf(path: string): Promise<Uint8Array> {
-    const response = await fetch(convertFileSrc(path));
-    if (!response.ok) throw new Error(`No se pudo leer el PDF (${response.status}).`);
-    return new Uint8Array(await response.arrayBuffer());
+  function restoreHistoryState(state: HistoryState) {
+    if (state.bytes !== pdfBytesRef.current) setDocumentBytes(state.bytes);
+    replaceAnnotations(state.annotations);
+    setSelectedAnnotationId(null);
   }
 
   function requestPdfPassword(name: string, error: string | null = null): Promise<string | null> {
@@ -375,12 +404,11 @@ function App() {
       // facturas) y los que tienen la estructura interna dañada. Se intenta
       // primero sin contraseña y solo se pide una si de verdad hace falta.
       try {
-        const rebuilt = new Uint8Array(await invoke<number[]>("unlock_pdf", {
-          bytes: Array.from(bytes),
-          password: "",
-        }));
+        const rebuilt = await unlockPdf(bytes, "");
         await PDFDocument.load(rebuilt);
-        return { bytes: rebuilt, wasUnlocked: isEncrypted };
+        // Abrió sin contraseña: como mucho tenía restricciones de permisos, no
+        // una contraseña de apertura, así que no se avisa de "quitar la contraseña".
+        return { bytes: rebuilt, wasUnlocked: false };
       } catch {
         if (!isEncrypted) throw loadError;
       }
@@ -391,10 +419,7 @@ function App() {
       const password = await requestPdfPassword(name, passwordError);
       if (password === null) return null;
       try {
-        const unlocked = new Uint8Array(await invoke<number[]>("unlock_pdf", {
-          bytes: Array.from(bytes),
-          password,
-        }));
+        const unlocked = await unlockPdf(bytes, password);
         await PDFDocument.load(unlocked);
         return { bytes: unlocked, wasUnlocked: true };
       } catch (error) {
@@ -422,7 +447,7 @@ function App() {
   async function loadDocument(path: string) {
     if (dirty && !await confirm("Hay cambios sin guardar. ¿Quieres descartarlos y abrir otro documento?")) return;
     try {
-      const diskBytes = await readPdf(path);
+      const diskBytes = await readPdfFile(path);
       const name = path.split(/[\\/]/).pop() || path;
       const prepared = await preparePdfForEditing(diskBytes, name);
       if (!prepared) return;
@@ -447,7 +472,7 @@ function App() {
       setCurrentPage(1);
       setPageCount(0);
       resetHistory();
-      setAnnotations(restoredAnnotations);
+      replaceAnnotations(restoredAnnotations);
       rememberFile(path);
       setStatus("Documento abierto");
     } catch (error) {
@@ -546,14 +571,8 @@ function App() {
     setProtectionInProgress(true);
     try {
       const editableBytes = await applyAnnotationsToPdf(bytes, annotations);
-      const protectedBytes = new Uint8Array(await invoke<number[]>("protect_pdf", {
-        bytes: Array.from(editableBytes),
-        password,
-      }));
-      const verifiedBytes = new Uint8Array(await invoke<number[]>("unlock_pdf", {
-        bytes: Array.from(protectedBytes),
-        password,
-      }));
+      const protectedBytes = await protectPdf(editableBytes, password);
+      const verifiedBytes = await unlockPdf(protectedBytes, password);
       await PDFDocument.load(verifiedBytes);
 
       const path = await saveDialog({
@@ -591,6 +610,9 @@ function App() {
     if (mergeInProgressRef.current) return;
     mergeInProgressRef.current = true;
     try {
+      // El PDF unido reemplaza al documento abierto. Sus cambios sin guardar
+      // entran en el PDF unido, pero el archivo original no se guarda.
+      if (dirty && !await confirm("El documento abierto tiene cambios sin guardar. Se incluirán en el PDF unido, pero el archivo original no se guardará y el documento abierto se reemplazará por el unido. ¿Continuar?")) return;
       const selected = await open({ multiple: true, filters: [{ name: "Documentos PDF", extensions: ["pdf"] }] });
       if (!selected || typeof selected === "string") return;
       const paths = selected.filter((path) => path !== pdfFile);
@@ -621,7 +643,7 @@ function App() {
         const name = path.split(/[\\/]/).pop() || path;
         setMergeProgress({ phase: "loading", current: documents.length, total, fileName: name });
         try {
-          const diskBytes = await readPdf(path);
+          const diskBytes = await readPdfFile(path);
           const prepared = await preparePdfForEditing(diskBytes, name);
           if (!prepared) return;
           containsUnlockedPdf ||= prepared.wasUnlocked;
@@ -715,21 +737,6 @@ function App() {
     setHtmlUseOcr(false);
     setHtmlMode("faithful");
     setHtmlDialogOpen(true);
-  }
-
-  function encodePathHex(text: string): string {
-    return Array.from(new TextEncoder().encode(text), (value) => value.toString(16).padStart(2, "0")).join("");
-  }
-
-  // Envía los bytes en crudo al backend. Con save_pdf cada byte viaja como un
-  // número en JSON, lo que en PDF grandes (p. ej. unidos) dispara memoria y tiempo.
-  async function writeFileBytes(path: string, bytes: Uint8Array): Promise<void> {
-    try {
-      await invoke("save_binary_file", bytes, { headers: { "x-file-path-hex": encodePathHex(path) } });
-    } catch (error) {
-      console.warn("SolutionsPDF: no se pudo usar save_binary_file, se usará el guardado JSON", error);
-      await invoke("save_pdf", { path, bytes: Array.from(bytes) });
-    }
   }
 
   async function handleRunWordExport(event: FormEvent<HTMLFormElement>) {
@@ -1028,11 +1035,7 @@ function App() {
       const withAnnotations = await applyAnnotationsToPdf(current, annotations);
       const updated = await applyPageAction(withAnnotations, action, pageNumber);
       if (updated === withAnnotations) return;
-      setAnnotations([]);
-      setSelectedAnnotationId(null);
-      annotationUndoStack.current = [];
-      annotationRedoStack.current = [];
-      commitPdfBytes(updated, withAnnotations);
+      commitPdfBytes(updated, []);
       if (action === "delete") {
         setPageCount((count) => Math.max(1, count - 1));
         setCurrentPage(Math.max(1, Math.min(pageNumber, pageCount - 1)));
@@ -1049,11 +1052,7 @@ function App() {
     try {
       const withAnnotations = await applyAnnotationsToPdf(current, annotations);
       const updated = await rotatePages(withAnnotations, pageNumbers, direction);
-      setAnnotations([]);
-      setSelectedAnnotationId(null);
-      annotationUndoStack.current = [];
-      annotationRedoStack.current = [];
-      commitPdfBytes(updated, withAnnotations);
+      commitPdfBytes(updated, []);
     } catch (error) {
       notify("No se pudieron rotar las páginas", errorMessage(error));
     }
@@ -1076,10 +1075,7 @@ function App() {
     try {
       const directory = await open({ directory: true, multiple: false, title });
       if (typeof directory !== "string") return false;
-      const paths = await invoke<string[]>("save_page_exports", {
-        directory,
-        files: files.map(({ name, bytes }) => ({ name, bytes: Array.from(bytes) })),
-      });
+      const paths = await savePageExports(directory, files);
       setStatus(`Exportados ${paths.length} archivos`);
       notify("Exportación completada", `Se guardaron ${paths.length} archivos en:\n${directory}`);
       return true;
@@ -1103,11 +1099,7 @@ function App() {
       }
       if (!await confirm(`¿Eliminar las ${pages.length} páginas seleccionadas? Esta acción se puede deshacer.`)) return;
       const updated = await deletePages(withAnnotations, pages);
-      setAnnotations([]);
-      setSelectedAnnotationId(null);
-      annotationUndoStack.current = [];
-      annotationRedoStack.current = [];
-      commitPdfBytes(updated, withAnnotations);
+      commitPdfBytes(updated, []);
       setPageCount(Math.max(1, pageCountBefore - pages.length));
       setCurrentPage((page) => Math.max(1, Math.min(page, pageCountBefore - pages.length)));
     } catch (error) {
@@ -1199,11 +1191,7 @@ function App() {
       const withAnnotations = await applyAnnotationsToPdf(current, annotations);
       const updated = await movePagesTo(withAnnotations, pageNumbers, targetPageNumber);
       if (updated === withAnnotations) return;
-      setAnnotations([]);
-      setSelectedAnnotationId(null);
-      annotationUndoStack.current = [];
-      annotationRedoStack.current = [];
-      commitPdfBytes(updated, withAnnotations);
+      commitPdfBytes(updated, []);
       setCurrentPage(targetPageNumber);
     } catch (error) {
       notify("No se pudieron mover las páginas", errorMessage(error));
@@ -1217,11 +1205,7 @@ function App() {
       const withAnnotations = await applyAnnotationsToPdf(current, annotations);
       const updated = await movePageTo(withAnnotations, fromPageNumber, toPageNumber);
       if (updated === withAnnotations) return;
-      setAnnotations([]);
-      setSelectedAnnotationId(null);
-      annotationUndoStack.current = [];
-      annotationRedoStack.current = [];
-      commitPdfBytes(updated, withAnnotations);
+      commitPdfBytes(updated, []);
       setCurrentPage(toPageNumber);
     } catch (error) {
       notify("No se pudo mover la página", errorMessage(error));
@@ -1284,6 +1268,19 @@ function App() {
     const target = textTarget;
     const text = textInput.trim().replace(/\s+/g, " ");
     if (!target || !text) return;
+    if (target.selectedText === undefined) {
+      // El texto agregado usa Helvetica o, si hace falta, LiberationSans
+      // (latín, griego, cirílico, símbolos). Lo que ninguna tiene (p. ej.
+      // emojis) se avisa aquí para que no aparezca como "?" en el PDF.
+      const unsupported = await findUnsupportedCharacters(text).catch(() => []);
+      if (unsupported.length > 0) {
+        notify(
+          "Caracteres no disponibles",
+          `Las fuentes del texto agregado no incluyen: ${unsupported.join(" ")}\nQuítalos o reemplázalos por otros antes de agregar el texto.`
+        );
+        return;
+      }
+    }
     if (target.annotationId) {
       commitAnnotations(annotations.map((annotation) =>
         annotation.id === target.annotationId && annotation.kind === "text"
@@ -1294,14 +1291,14 @@ function App() {
       const current = pdfBytesRef.current;
       if (!current) return;
       try {
-        const updated = await invoke<number[]>("replace_pdf_text", {
-          bytes: Array.from(current),
-          pageNumber: target.pageNumber,
-          selectionRects: target.rectangles || [],
-          selectedText: target.selectedText,
-          replacementText: text,
-        });
-        commitPdfBytes(Uint8Array.from(updated));
+        const updated = await replacePdfText(
+          current,
+          target.pageNumber,
+          target.rectangles || [],
+          target.selectedText,
+          text
+        );
+        commitPdfBytes(updated);
         setTextTarget(null);
         setActiveTool(null);
         setStatus("Texto original editado con PDFium");
@@ -1483,43 +1480,23 @@ function App() {
   }
 
   function handleUndo() {
-    const previousAnnotations = annotationUndoStack.current.pop();
-    if (previousAnnotations) {
-      annotationRedoStack.current.push(annotations);
-      setAnnotations(previousAnnotations);
-      setCanUndo(undoStack.current.length > 0 || annotationUndoStack.current.length > 0);
-      setCanRedo(true);
-      setDirty(true);
-      setStatus("Anotación deshecha");
-      return;
-    }
-    const previous = undoStack.current.pop();
     const current = pdfBytesRef.current;
-    if (!previous || !current) return;
-    redoStack.current.push(new Uint8Array(current));
-    setDocumentBytes(previous);
-    setCanUndo(undoStack.current.length > 0 || annotationUndoStack.current.length > 0);
+    if (!current || undoStack.current.length === 0) return;
+    const previous = undoStack.current.pop()!;
+    redoStack.current.push({ bytes: current, annotations: annotationsRef.current });
+    restoreHistoryState(previous);
+    setCanUndo(undoStack.current.length > 0);
     setCanRedo(true);
     setDirty(true);
     setStatus("Cambio deshecho");
   }
 
   function handleRedo() {
-    const nextAnnotations = annotationRedoStack.current.pop();
-    if (nextAnnotations) {
-      annotationUndoStack.current.push(annotations);
-      setAnnotations(nextAnnotations);
-      setCanUndo(true);
-      setCanRedo(annotationRedoStack.current.length > 0 || redoStack.current.length > 0);
-      setDirty(true);
-      setStatus("Anotación rehecha");
-      return;
-    }
-    const next = redoStack.current.pop();
     const current = pdfBytesRef.current;
-    if (!next || !current) return;
-    undoStack.current.push(new Uint8Array(current));
-    setDocumentBytes(next);
+    if (!current || redoStack.current.length === 0) return;
+    const next = redoStack.current.pop()!;
+    undoStack.current.push({ bytes: current, annotations: annotationsRef.current });
+    restoreHistoryState(next);
     setCanUndo(true);
     setCanRedo(redoStack.current.length > 0);
     setDirty(true);
@@ -1705,6 +1682,64 @@ function App() {
     }
   }
 
+  // Los listeners nativos y de teclado se registran una sola vez y llaman
+  // siempre a la versión más reciente de los manejadores. Antes capturaban el
+  // estado del render en que se registraron: Ctrl+S guardaba anotaciones
+  // viejas y abrir un PDF desde el Explorador ignoraba los cambios sin guardar.
+  const latestHandlersRef = useRef({ loadDocument, handleKeyDown, handleOutsideClick });
+  latestHandlersRef.current = { loadDocument, handleKeyDown, handleOutsideClick };
+
+  function handleOutsideClick(event: PointerEvent) {
+    if (menu && !menuRef.current?.contains(event.target as Node)) setMenu(null);
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (
+      pdfFile &&
+      (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r"))
+    ) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === "Escape") {
+      setMenu(null);
+      dismissDialog();
+      setManualOpen(false);
+      setEditDialogOpen(false);
+      setPreferencesOpen(false);
+      setProperties(null);
+      setReadingMode(false);
+    }
+    if ((event.ctrlKey || event.metaKey) && event.code === "Space") {
+      event.preventDefault();
+      if (pdfFile) setPdfSearchRequest((request) => request + 1);
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === "+" || key === "=" || event.code === "NumpadAdd") {
+      event.preventDefault();
+      updatePreferences({ zoom: Math.min(150, zoom + 10) });
+      return;
+    }
+    if (key === "-" || key === "_" || event.code === "NumpadSubtract") {
+      event.preventDefault();
+      updatePreferences({ zoom: Math.max(40, zoom - 10) });
+      return;
+    }
+    if (key === "0" || event.code === "Numpad0") {
+      event.preventDefault();
+      updatePreferences({ zoom: 100 });
+      return;
+    }
+    if (key === "o") { event.preventDefault(); void handleOpenPdf(); }
+    if (key === "s") { event.preventDefault(); void (event.shiftKey ? handleSaveAs() : handleSave()); }
+    if (key === "z") { event.preventDefault(); event.shiftKey ? handleRedo() : handleUndo(); }
+    if (key === "y") { event.preventDefault(); handleRedo(); }
+    if (key === "p") { event.preventDefault(); handlePrint(); }
+    if (key === "f") { event.preventDefault(); setSearchRequest((request) => request + 1); }
+  }
+
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -1712,7 +1747,7 @@ function App() {
     async function openPendingPdfs() {
       const paths = await invoke<string[]>("take_pending_pdf_paths");
       for (const path of paths) {
-        await loadDocument(path);
+        await latestHandlersRef.current.loadDocument(path);
       }
     }
 
@@ -1754,7 +1789,7 @@ function App() {
         } else if (!payload.paths[0].toLowerCase().endsWith(".pdf")) {
           notify("Formato no compatible", "Solo puedes abrir archivos PDF.");
         } else {
-          void loadDocument(payload.paths[0]);
+          void latestHandlersRef.current.loadDocument(payload.paths[0]);
         }
       }
     }).then((stopListening) => {
@@ -1772,65 +1807,18 @@ function App() {
       setDropActive(false);
       unlisten?.();
     };
-  }, [dirty]);
+  }, []);
 
   useEffect(() => {
-    function handleOutsideClick(event: PointerEvent) {
-      if (menu && !menuRef.current?.contains(event.target as Node)) setMenu(null);
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (
-        pdfFile &&
-        (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r"))
-      ) {
-        event.preventDefault();
-        return;
-      }
-      if (event.key === "Escape") {
-        setMenu(null);
-        setDialog(null);
-        setManualOpen(false);
-        setEditDialogOpen(false);
-        setPreferencesOpen(false);
-        setProperties(null);
-        setReadingMode(false);
-      }
-      if ((event.ctrlKey || event.metaKey) && event.code === "Space") {
-        event.preventDefault();
-        if (pdfFile) setPdfSearchRequest((request) => request + 1);
-        return;
-      }
-      if (!(event.ctrlKey || event.metaKey)) return;
-      const key = event.key.toLowerCase();
-      if (key === "+" || key === "=" || event.code === "NumpadAdd") {
-        event.preventDefault();
-        updatePreferences({ zoom: Math.min(150, zoom + 10) });
-        return;
-      }
-      if (key === "-" || key === "_" || event.code === "NumpadSubtract") {
-        event.preventDefault();
-        updatePreferences({ zoom: Math.max(40, zoom - 10) });
-        return;
-      }
-      if (key === "0" || event.code === "Numpad0") {
-        event.preventDefault();
-        updatePreferences({ zoom: 100 });
-        return;
-      }
-      if (key === "o") { event.preventDefault(); void handleOpenPdf(); }
-      if (key === "s") { event.preventDefault(); void (event.shiftKey ? handleSaveAs() : handleSave()); }
-      if (key === "z") { event.preventDefault(); event.shiftKey ? handleRedo() : handleUndo(); }
-      if (key === "y") { event.preventDefault(); handleRedo(); }
-      if (key === "p") { event.preventDefault(); handlePrint(); }
-      if (key === "f") { event.preventDefault(); setSearchRequest((request) => request + 1); }
-    }
-    document.addEventListener("pointerdown", handleOutsideClick);
-    document.addEventListener("keydown", handleKeyDown);
+    const onPointerDown = (event: PointerEvent) => latestHandlersRef.current.handleOutsideClick(event);
+    const onKeyDown = (event: KeyboardEvent) => latestHandlersRef.current.handleKeyDown(event);
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("pointerdown", handleOutsideClick);
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
     };
-  }, [menu, pdfFile, dirty, pageCount, printRequest, zoom, showThumbnails]);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -2804,7 +2792,7 @@ function App() {
         </section>
       )}
       {dialog && (
-        <div className="dialog-backdrop notice-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialog(null); }}>
+        <div className="dialog-backdrop notice-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) dismissDialog(); }}>
           <section className="app-dialog notice-dialog" role="alertdialog" aria-modal="true" aria-labelledby="notice-title" aria-describedby="notice-message">
             <div className="notice-heading">
               <span className="notice-icon"><Info size={21} strokeWidth={2} /></span>
@@ -2814,7 +2802,7 @@ function App() {
               </div>
             </div>
             <p id="notice-message" className="dialog-message">{dialog.body}</p>
-            <div className="dialog-footer"><span /><button type="button" className="dialog-primary" onClick={() => setDialog(null)}>Aceptar</button></div>
+            <div className="dialog-footer"><span /><button type="button" className="dialog-primary" onClick={() => dismissDialog()}>Aceptar</button></div>
           </section>
         </div>
       )}

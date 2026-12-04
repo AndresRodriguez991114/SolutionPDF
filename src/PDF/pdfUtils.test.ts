@@ -1,5 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { PDFDocument, PDFName, PDFRef } from "pdf-lib";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFRawStream,
+  PDFRef,
+  decodePDFRawStream,
+  degrees,
+} from "pdf-lib";
 
 import {
   addTextToPage,
@@ -7,6 +18,10 @@ import {
   applyPageAction,
   deletePages,
   extractPages,
+  findUnsupportedCharacters,
+  pageFrame,
+  setUnicodeFontLoader,
+  type PdfAnnotation,
   movePagesTo,
   parsePageRanges,
   getPageCount,
@@ -275,5 +290,111 @@ describe("pdfUtils", () => {
     ]);
 
     expect(getPageCount(await PDFDocument.load(withHighlight))).toBe(1);
+  });
+});
+
+describe("page frame (vista girada y recortada → espacio del PDF)", () => {
+  async function pageWith(rotation: number, cropBox?: [number, number, number, number]) {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([600, 800]);
+    page.setRotation(degrees(rotation));
+    if (cropBox) page.setCropBox(...cropBox);
+    return page;
+  }
+
+  it("maps the visible top-left corner for every rotation", async () => {
+    // Esquina superior izquierda de lo que se ve en pantalla.
+    expect(pageFrame(await pageWith(0)).toPdf(0, 0)).toEqual({ x: 0, y: 800 });
+    expect(pageFrame(await pageWith(90)).toPdf(0, 0)).toEqual({ x: 0, y: 0 });
+    expect(pageFrame(await pageWith(180)).toPdf(0, 0)).toEqual({ x: 600, y: 0 });
+    expect(pageFrame(await pageWith(270)).toPdf(0, 0)).toEqual({ x: 600, y: 800 });
+    expect(pageFrame(await pageWith(-90)).rotation).toBe(270);
+  });
+
+  it("swaps the visible size on pages turned a quarter", async () => {
+    const frame = pageFrame(await pageWith(90));
+    expect(frame.displayWidth).toBe(800);
+    expect(frame.displayHeight).toBe(600);
+    // Moverse a la derecha en pantalla sube por el borde izquierdo del PDF.
+    expect(frame.toPdf(1, 0)).toEqual({ x: 0, y: 800 });
+  });
+
+  it("uses the crop box that the viewer shows", async () => {
+    const frame = pageFrame(await pageWith(0, [50, 100, 400, 500]));
+    expect(frame.displayWidth).toBe(400);
+    expect(frame.toPdf(0, 0)).toEqual({ x: 50, y: 600 });
+    expect(frame.toPdf(1, 1)).toEqual({ x: 450, y: 100 });
+  });
+
+  it("places a highlight where it is seen on a rotated page", async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([600, 800]).setRotation(degrees(90));
+    const annotated = await applyAnnotationsToPdf(await pdf.save(), [{
+      id: "h", kind: "highlight", pageNumber: 1, x: 0, y: 0, width: 0.25, height: 0.5,
+    }]);
+    const loaded = await PDFDocument.load(annotated);
+    const contents = loaded.getPage(0).node.Contents();
+    const streams = contents instanceof PDFArray
+      ? contents.asArray().map((item) => loaded.context.lookup(item))
+      : [contents];
+    const content = streams
+      .map((stream) => new TextDecoder().decode(decodePDFRawStream(stream as PDFRawStream).decode()))
+      .join("\n");
+    // Vista: 800×600; arriba a la izquierda, 200 de ancho y 300 de alto.
+    // En el PDF sin girar: origen (0, 0), 300 de ancho (eje v) y 200 de alto (eje u).
+    expect(content).toContain("1 0 0 1 0 0 cm");
+    expect(content).toContain("300 200 l");
+  });
+});
+
+describe("text outside WinAnsi", () => {
+  const fontPath = path.resolve("node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf");
+  const diskLoader = async () => new Uint8Array(await readFile(fontPath));
+
+  beforeEach(() => setUnicodeFontLoader(diskLoader));
+
+  function textAnnotation(text: string): PdfAnnotation {
+    return { id: "t", kind: "text", pageNumber: 1, x: 0.1, y: 0.1, width: 0.5, height: 0.04, text };
+  }
+
+  async function embeddedFontNames(bytes: Uint8Array): Promise<string[]> {
+    const pdf = await PDFDocument.load(bytes);
+    return pdf.context.enumerateIndirectObjects()
+      .map(([, object]) => object)
+      .filter((object): object is PDFDict => object instanceof PDFDict
+        && object.get(PDFName.of("Type")) === PDFName.of("Font"))
+      .map((font) => String(font.get(PDFName.of("BaseFont"))));
+  }
+
+  it("only reports characters that neither font can draw", async () => {
+    expect(await findUnsupportedCharacters("Año ñandú €")).toEqual([]);
+    expect(await findUnsupportedCharacters("a → b ≥ c Ωmega Привет ő")).toEqual([]);
+    expect(await findUnsupportedCharacters("listo 😀")).toEqual(["😀"]);
+  });
+
+  it("embeds a subset of the Unicode font for text Helvetica cannot draw", async () => {
+    const annotated = await applyAnnotationsToPdf(await createPdf(1), [textAnnotation("Flecha → y Ωmega")]);
+    const fonts = await embeddedFontNames(annotated);
+
+    expect(fonts.some((name) => name.includes("LiberationSans"))).toBe(true);
+    // Solo los caracteres usados: muy por debajo de los ~400 KB de la fuente.
+    expect(annotated.length).toBeLessThan(60_000);
+  });
+
+  it("keeps using Helvetica when it covers the text", async () => {
+    const annotated = await applyAnnotationsToPdf(await createPdf(1), [textAnnotation("Año ñandú €")]);
+    const fonts = await embeddedFontNames(annotated);
+
+    expect(fonts).toEqual(["/Helvetica"]);
+  });
+
+  it("still saves when the Unicode font cannot be loaded", async () => {
+    setUnicodeFontLoader(async () => { throw new Error("sin red"); });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const annotated = await applyAnnotationsToPdf(await createPdf(1), [textAnnotation("Flecha → y ő")]);
+
+    expect(getPageCount(await PDFDocument.load(annotated))).toBe(1);
+    expect(await embeddedFontNames(annotated)).toEqual(["/Helvetica"]);
   });
 });

@@ -1,4 +1,16 @@
-import { PDFDocument, PDFName, PDFNumber, PDFRef, StandardFonts, degrees, rgb } from "pdf-lib";
+import {
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  PDFRef,
+  StandardFonts,
+  degrees,
+  rgb,
+  type PDFFont,
+  type PDFImage,
+  type PDFPage,
+} from "pdf-lib";
+import fontkit, { type Font } from "@pdf-lib/fontkit";
 import { pdfjs } from "react-pdf";
 
 export type PdfCompressionLevel = "extreme" | "recommended" | "low";
@@ -488,55 +500,260 @@ export type PdfAnnotation =
   | (AnnotationPosition & { kind: "signature"; dataUrl: string })
   | (AnnotationPosition & { kind: "highlight" });
 
+/**
+ * Relación entre la página tal como se ve en pantalla y el espacio de
+ * coordenadas del PDF. El visor (pdf.js) muestra el CropBox (recortado al
+ * MediaBox) ya girado según /Rotate, y entrega coordenadas normalizadas sobre
+ * esa vista: (0, 0) arriba a la izquierda, (1, 1) abajo a la derecha. pdf-lib
+ * dibuja en el espacio de usuario sin girar, así que hay que convertir.
+ */
+export interface PageFrame {
+  rotation: 0 | 90 | 180 | 270;
+  /** Ancho y alto de la página tal como se ve, en puntos. */
+  displayWidth: number;
+  displayHeight: number;
+  /** Convierte un punto normalizado de la vista al espacio del PDF. */
+  toPdf: (u: number, v: number) => { x: number; y: number };
+}
+
+export function pageFrame(page: PDFPage): PageFrame {
+  const media = page.getMediaBox();
+  const crop = page.getCropBox();
+  let x0 = Math.max(media.x, crop.x);
+  let y0 = Math.max(media.y, crop.y);
+  let x1 = Math.min(media.x + media.width, crop.x + crop.width);
+  let y1 = Math.min(media.y + media.height, crop.y + crop.height);
+  if (!(x1 > x0 && y1 > y0)) {
+    x0 = media.x;
+    y0 = media.y;
+    x1 = media.x + media.width;
+    y1 = media.y + media.height;
+  }
+  const width = x1 - x0;
+  const height = y1 - y0;
+  const angle = page.getRotation().angle;
+  const normalized = ((Math.round(angle) % 360) + 360) % 360;
+  const rotation = (normalized % 90 === 0 ? normalized : 0) as PageFrame["rotation"];
+
+  const toPdf = (u: number, v: number) => {
+    switch (rotation) {
+      case 90: return { x: x0 + v * width, y: y0 + u * height };
+      case 180: return { x: x1 - u * width, y: y0 + v * height };
+      case 270: return { x: x1 - v * width, y: y1 - u * height };
+      default: return { x: x0 + u * width, y: y1 - v * height };
+    }
+  };
+
+  return {
+    rotation,
+    displayWidth: rotation % 180 === 0 ? width : height,
+    displayHeight: rotation % 180 === 0 ? height : width,
+    toPdf,
+  };
+}
+
+/** Rectángulo normalizado de la vista convertido a un rectángulo del PDF. */
+function toPdfRect(frame: PageFrame, rectangle: NormalizedRect, paddingPoints = 0) {
+  const first = frame.toPdf(rectangle.x, rectangle.y);
+  const second = frame.toPdf(rectangle.x + rectangle.width, rectangle.y + rectangle.height);
+  const x = Math.min(first.x, second.x) - paddingPoints;
+  const y = Math.min(first.y, second.y) - paddingPoints;
+  return {
+    x,
+    y,
+    width: Math.abs(second.x - first.x) + paddingPoints * 2,
+    height: Math.abs(second.y - first.y) + paddingPoints * 2,
+  };
+}
+
+/** Tamaño de letra (en puntos) de una anotación de texto; el visor usa el mismo. */
+export function annotationFontSize(heightRatio: number, displayHeight: number): number {
+  return Math.max(8, Math.min(24, heightRatio * displayHeight * 0.82));
+}
+
+// --- Fuentes del texto agregado -------------------------------------------
+//
+// Helvetica (estándar del PDF, codificación WinAnsi) cubre el español y casi
+// todo el latín occidental, y no añade peso al archivo. Para lo demás (flechas,
+// ≥, griego, cirílico, letras de Europa del Este…) se incrusta LiberationSans,
+// que ya viene con pdf.js y Vite copia a /standard_fonts/. Solo se incrustan
+// los caracteres usados (subset), así que el PDF crece unos pocos KB.
+
+const UNICODE_FONT_URL = "/standard_fonts/LiberationSans-Regular.ttf";
+
+let unicodeFontLoader: () => Promise<Uint8Array> = async () => {
+  const response = await fetch(UNICODE_FONT_URL);
+  if (!response.ok) throw new Error(`No se pudo cargar la fuente Unicode (${response.status}).`);
+  return new Uint8Array(await response.arrayBuffer());
+};
+let unicodeFontBytes: Promise<Uint8Array> | null = null;
+let unicodeFontCoverage: Promise<Font> | null = null;
+
+/** Permite a los tests leer la fuente del disco en lugar de pedirla por HTTP. */
+export function setUnicodeFontLoader(loader: () => Promise<Uint8Array>): void {
+  unicodeFontLoader = loader;
+  unicodeFontBytes = null;
+  unicodeFontCoverage = null;
+}
+
+function loadUnicodeFontBytes(): Promise<Uint8Array> {
+  unicodeFontBytes ??= unicodeFontLoader().catch((error: unknown) => {
+    unicodeFontBytes = null;
+    throw error;
+  });
+  return unicodeFontBytes;
+}
+
+function loadUnicodeFontCoverage(): Promise<Font> {
+  unicodeFontCoverage ??= loadUnicodeFontBytes()
+    .then((bytes) => fontkit.create(Uint8Array.from(bytes)))
+    .catch((error: unknown) => {
+      unicodeFontCoverage = null;
+      throw error;
+    });
+  return unicodeFontCoverage;
+}
+
+function helveticaCanDraw(font: PDFFont, character: string): boolean {
+  try {
+    font.encodeText(character);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function unicodeFontCanDraw(coverage: Font, character: string): boolean {
+  return coverage.hasGlyphForCodePoint(character.codePointAt(0)!);
+}
+
+const isLineBreak = (character: string) => character === "\n" || character === "\r";
+
+function charactersNotDrawable(text: string, canDraw: (character: string) => boolean): string[] {
+  return [...new Set(Array.from(text).filter((character) => !isLineBreak(character) && !canDraw(character)))];
+}
+
+/** Sustituye lo que la fuente no tiene: letra base sin diacríticos o "?". */
+function drawableText(text: string, canDraw: (character: string) => boolean): string {
+  return Array.from(text, (character) => {
+    if (isLineBreak(character) || canDraw(character)) return character;
+    const base = character.normalize("NFKD").replace(/\p{M}/gu, "");
+    return base && Array.from(base).every(canDraw) ? base : "?";
+  }).join("");
+}
+
+/**
+ * Caracteres que no se pueden dibujar ni con Helvetica ni con la fuente
+ * Unicode (p. ej. emojis). Si la fuente Unicode no carga, se informan todos
+ * los que Helvetica no cubre.
+ */
+export async function findUnsupportedCharacters(text: string): Promise<string[]> {
+  const helvetica = await (await PDFDocument.create()).embedFont(StandardFonts.Helvetica);
+  const missing = charactersNotDrawable(text, (character) => helveticaCanDraw(helvetica, character));
+  if (!missing.length) return [];
+  const coverage = await loadUnicodeFontCoverage().catch(() => null);
+  return coverage ? missing.filter((character) => !unicodeFontCanDraw(coverage, character)) : missing;
+}
+
+/** Elige, por documento, la fuente para cada texto y la incrusta una sola vez. */
+function textFonts(pdf: PDFDocument) {
+  let helvetica: Promise<PDFFont> | null = null;
+  let unicode: Promise<PDFFont> | null = null;
+
+  return async (text: string): Promise<{ font: PDFFont; text: string }> => {
+    helvetica ??= pdf.embedFont(StandardFonts.Helvetica);
+    const base = await helvetica;
+    const helveticaDraws = (character: string) => helveticaCanDraw(base, character);
+    if (charactersNotDrawable(text, helveticaDraws).length === 0) return { font: base, text };
+
+    const coverage = await loadUnicodeFontCoverage().catch((error: unknown) => {
+      console.warn("SolutionsPDF: no se pudo cargar la fuente Unicode", error);
+      return null;
+    });
+    if (!coverage) return { font: base, text: drawableText(text, helveticaDraws) };
+
+    if (!unicode) {
+      pdf.registerFontkit(fontkit);
+      unicode = loadUnicodeFontBytes().then((bytes) =>
+        pdf.embedFont(Uint8Array.from(bytes), { subset: true })
+      );
+    }
+    return {
+      font: await unicode,
+      text: drawableText(text, (character) => unicodeFontCanDraw(coverage, character)),
+    };
+  };
+}
+
+type TextFontPicker = ReturnType<typeof textFonts>;
+
+async function drawTextBox(
+  page: PDFPage,
+  frame: PageFrame,
+  pickFont: TextFontPicker,
+  rawText: string,
+  box: NormalizedRect,
+  maxWidthPoints: number
+) {
+  const { font, text } = await pickFont(rawText);
+  const fontSize = annotationFontSize(box.height, frame.displayHeight);
+  const origin = frame.toPdf(box.x, box.y + (fontSize * 0.82) / frame.displayHeight);
+  page.drawText(text, {
+    x: origin.x,
+    y: origin.y,
+    size: fontSize,
+    font,
+    color: rgb(0.12, 0.15, 0.15),
+    maxWidth: maxWidthPoints,
+    rotate: degrees(frame.rotation),
+  });
+}
+
+function drawCover(page: PDFPage, frame: PageFrame, rectangle: NormalizedRect) {
+  page.drawRectangle({ ...toPdfRect(frame, rectangle, 1), color: rgb(1, 1, 1) });
+}
+
+function drawHighlight(page: PDFPage, frame: PageFrame, rectangle: NormalizedRect) {
+  page.drawRectangle({
+    ...toPdfRect(frame, rectangle),
+    color: rgb(1, 0.88, 0.18),
+    opacity: 0.38,
+  });
+}
+
+function drawImageBox(page: PDFPage, frame: PageFrame, image: PDFImage, box: NormalizedRect) {
+  // El origen de drawImage es la esquina inferior izquierda de la imagen tal
+  // como debe verse, y el giro se aplica alrededor de ese punto.
+  const origin = frame.toPdf(box.x, box.y + box.height);
+  page.drawImage(image, {
+    x: origin.x,
+    y: origin.y,
+    width: box.width * frame.displayWidth,
+    height: box.height * frame.displayHeight,
+    rotate: degrees(frame.rotation),
+  });
+}
+
 export async function applyAnnotationsToPdf(
   bytes: Uint8Array,
   annotations: PdfAnnotation[]
 ): Promise<Uint8Array> {
   if (!annotations.length) return bytes;
   const pdf = await loadPdf(bytes);
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const pickFont = textFonts(pdf);
 
   for (const annotation of annotations) {
     if (annotation.pageNumber < 1 || annotation.pageNumber > pdf.getPageCount()) continue;
     const page = pdf.getPage(annotation.pageNumber - 1);
-    const { width, height } = page.getSize();
+    const frame = pageFrame(page);
 
     if (annotation.kind === "highlight") {
-      page.drawRectangle({
-        x: annotation.x * width,
-        y: height - (annotation.y + annotation.height) * height,
-        width: annotation.width * width,
-        height: annotation.height * height,
-        color: rgb(1, 0.88, 0.18),
-        opacity: 0.38,
-      });
+      drawHighlight(page, frame, annotation);
     } else if (annotation.kind === "signature") {
-      const signature = await pdf.embedPng(annotation.dataUrl);
-      page.drawImage(signature, {
-        x: annotation.x * width,
-        y: height - (annotation.y + annotation.height) * height,
-        width: annotation.width * width,
-        height: annotation.height * height,
-      });
+      drawImageBox(page, frame, await pdf.embedPng(annotation.dataUrl), annotation);
     } else {
-      for (const rectangle of annotation.coverRects || []) {
-        page.drawRectangle({
-          x: Math.max(0, rectangle.x * width - 1),
-          y: height - (rectangle.y + rectangle.height) * height - 1,
-          width: Math.min(width, rectangle.width * width + 2),
-          height: rectangle.height * height + 2,
-          color: rgb(1, 1, 1),
-        });
-      }
-      const fontSize = Math.max(8, Math.min(24, annotation.height * height * 0.82));
-      page.drawText(annotation.text, {
-        x: annotation.x * width,
-        y: height - annotation.y * height - fontSize * 0.82,
-        size: fontSize,
-        font,
-        color: rgb(0.12, 0.15, 0.15),
-        maxWidth: Math.max(40, annotation.width * width),
-      });
+      for (const rectangle of annotation.coverRects || []) drawCover(page, frame, rectangle);
+      await drawTextBox(page, frame, pickFont, annotation.text, annotation, Math.max(40, annotation.width * frame.displayWidth));
     }
   }
 
@@ -552,15 +769,17 @@ export async function addTextToPage(
 ): Promise<Uint8Array> {
   const pdf = await loadPdf(bytes);
   const page = pdf.getPage(pageNumber - 1);
-  const { width, height } = page.getSize();
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  page.drawText(text, {
-    x: xRatio * width,
-    y: height - yRatio * height,
+  const frame = pageFrame(page);
+  const { font, text: drawable } = await textFonts(pdf)(text);
+  const origin = frame.toPdf(xRatio, yRatio);
+  page.drawText(drawable, {
+    x: origin.x,
+    y: origin.y,
     size: 14,
     font,
     color: rgb(0.12, 0.15, 0.15),
-    maxWidth: Math.max(40, width - xRatio * width - 18),
+    maxWidth: Math.max(40, frame.displayWidth * (1 - xRatio) - 18),
+    rotate: degrees(frame.rotation),
   });
   return savePdf(pdf);
 }
@@ -573,28 +792,11 @@ export async function replaceSelectedText(
 ): Promise<Uint8Array> {
   const pdf = await loadPdf(bytes);
   const page = pdf.getPage(pageNumber - 1);
-  const { width, height } = page.getSize();
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  for (const rectangle of rectangles) {
-    page.drawRectangle({
-      x: Math.max(0, rectangle.x * width - 1),
-      y: height - (rectangle.y + rectangle.height) * height - 1,
-      width: Math.min(width, rectangle.width * width + 2),
-      height: rectangle.height * height + 2,
-      color: rgb(1, 1, 1),
-    });
-  }
+  const frame = pageFrame(page);
+  for (const rectangle of rectangles) drawCover(page, frame, rectangle);
   const first = rectangles[0];
   if (first) {
-    const fontSize = Math.max(8, Math.min(24, first.height * height * 0.82));
-    page.drawText(text, {
-      x: first.x * width,
-      y: height - first.y * height - fontSize * 0.82,
-      size: fontSize,
-      font,
-      color: rgb(0.12, 0.15, 0.15),
-      maxWidth: Math.max(40, width - first.x * width - 18),
-    });
+    await drawTextBox(page, frame, textFonts(pdf), text, first, Math.max(40, frame.displayWidth * (1 - first.x) - 18));
   }
   return savePdf(pdf);
 }
@@ -608,13 +810,14 @@ export async function addSignatureToPage(
 ): Promise<Uint8Array> {
   const pdf = await loadPdf(bytes);
   const page = pdf.getPage(pageNumber - 1);
-  const { width, height } = page.getSize();
+  const frame = pageFrame(page);
   const signature = await pdf.embedPng(signatureDataUrl);
   const dimensions = signature.scale(Math.min(180 / signature.width, 64 / signature.height, 1));
-  page.drawImage(signature, {
-    x: xRatio * width,
-    y: height - yRatio * height - dimensions.height,
-    ...dimensions,
+  drawImageBox(page, frame, signature, {
+    x: xRatio,
+    y: yRatio,
+    width: dimensions.width / frame.displayWidth,
+    height: dimensions.height / frame.displayHeight,
   });
   return savePdf(pdf);
 }
@@ -626,17 +829,8 @@ export async function highlightPageText(
 ): Promise<Uint8Array> {
   const pdf = await loadPdf(bytes);
   const page = pdf.getPage(pageNumber - 1);
-  const { width, height } = page.getSize();
-  for (const rectangle of rectangles) {
-    page.drawRectangle({
-      x: rectangle.x * width,
-      y: height - (rectangle.y + rectangle.height) * height,
-      width: rectangle.width * width,
-      height: rectangle.height * height,
-      color: rgb(1, 0.88, 0.18),
-      opacity: 0.38,
-    });
-  }
+  const frame = pageFrame(page);
+  for (const rectangle of rectangles) drawHighlight(page, frame, rectangle);
   return savePdf(pdf);
 }
 

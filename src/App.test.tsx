@@ -1,4 +1,6 @@
-import { PDFDocument } from "pdf-lib";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { PDFArray, PDFDocument, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { useEffect } from "react";
 import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,8 +17,10 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(),
   onCloseRequested: vi.fn(),
   onDragDropEvent: vi.fn(),
-  convertFileSrc: vi.fn((path: string) => path),
   pageCount: 1,
+  diskBytes: new Uint8Array() as Uint8Array,
+  readError: null as string | null,
+  commandHandler: null as null | ((command: string, args: unknown, options?: { headers?: Record<string, string> }) => unknown),
 }));
 
 vi.mock("@tauri-apps/api/app", () => ({
@@ -30,7 +34,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: mocks.convertFileSrc,
   invoke: mocks.invoke,
 }));
 
@@ -63,7 +66,13 @@ vi.mock("./PDF/PdfViewer", () => ({
     onExtractPages,
     onExportEachPage,
     onSplitRanges,
+    onTextSelection,
+    annotations,
+    file,
   }: {
+    onTextSelection?: (page: number, rectangles: Array<{ x: number; y: number; width: number; height: number }>, text: string) => void;
+    annotations?: unknown[];
+    file?: Uint8Array | null;
     onPageCountChange?: (count: number) => void;
     onPageClick?: (page: number, x: number, y: number) => void;
     onHighlightSelection?: (page: number, rectangles: Array<{ x: number; y: number; width: number; height: number }>) => void;
@@ -83,12 +92,16 @@ vi.mock("./PDF/PdfViewer", () => ({
         <button type="button" onClick={() => onExtractPages?.([3, 1])}>Extraer páginas de prueba</button>
         <button type="button" onClick={() => onExportEachPage?.()}>Un PDF por página de prueba</button>
         <button type="button" onClick={() => onSplitRanges?.()}>Dividir por rangos de prueba</button>
+        <button type="button" onClick={() => onTextSelection?.(1, [{ x: 0.1, y: 0.1, width: 0.2, height: 0.03 }], "viejo")}>Seleccionar texto de prueba</button>
+        <span data-testid="annotation-count">{annotations?.length ?? 0}</span>
+        <span data-testid="file-size">{file?.length ?? 0}</span>
       </div>
     );
   },
 }));
 
 import App from "./App";
+import { setUnicodeFontLoader } from "./PDF/pdfUtils";
 
 async function createPdfBytes(pageCount = 1): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
@@ -104,16 +117,59 @@ function withEncryptDictionary(bytes: Uint8Array): Uint8Array {
   return Uint8Array.from(encrypted, (character) => character.charCodeAt(0));
 }
 
-// Rutas de los archivos guardados, ya sea por save_binary_file (bytes en crudo,
-// ruta en hexadecimal en una cabecera) o por el guardado JSON save_pdf.
+function decodeHex(hex: string): string {
+  return new TextDecoder().decode(Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16)));
+}
+
+function header(call: unknown[], name: string): string | undefined {
+  const hex = (call[2] as { headers?: Record<string, string> } | undefined)?.headers?.[name];
+  return hex === undefined ? undefined : decodeHex(hex);
+}
+
+// Rutas de los archivos guardados por save_binary_file (bytes en crudo, ruta
+// en hexadecimal en una cabecera).
 function savedPaths(): string[] {
-  return mocks.invoke.mock.calls.flatMap((call) => {
-    if (call[0] === "save_pdf") return [(call[1] as { path: string }).path];
-    if (call[0] !== "save_binary_file") return [];
-    const hex = (call[2] as { headers: Record<string, string> }).headers["x-file-path-hex"];
-    const bytes = Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-    return [new TextDecoder().decode(bytes)];
-  });
+  return mocks.invoke.mock.calls
+    .filter((call) => call[0] === "save_binary_file")
+    .map((call) => header(call, "x-file-path-hex")!);
+}
+
+function savedBytes(path: string): Uint8Array | undefined {
+  const call = mocks.invoke.mock.calls
+    .filter((item) => item[0] === "save_binary_file" && header(item, "x-file-path-hex") === path)
+    .pop();
+  return call?.[1] as Uint8Array | undefined;
+}
+
+// Nombres de los archivos que save_page_exports recibe empaquetados.
+function exportedFileNames(call: unknown[]): string[] {
+  const body = call[1] as Uint8Array;
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const names: string[] = [];
+  let offset = 0;
+  while (offset < body.length) {
+    const nameLength = view.getUint32(offset, true);
+    offset += 4;
+    names.push(new TextDecoder().decode(body.subarray(offset, offset + nameLength)));
+    offset += nameLength;
+    offset += 8 + Number(view.getBigUint64(offset, true));
+  }
+  return names;
+}
+
+function pageExportCall() {
+  return mocks.invoke.mock.calls.find((call) => call[0] === "save_page_exports");
+}
+
+async function contentOf(bytes: Uint8Array): Promise<string> {
+  const pdf = await PDFDocument.load(bytes);
+  const contents = pdf.getPage(0).node.Contents();
+  const streams = contents instanceof PDFArray
+    ? contents.asArray().map((item) => pdf.context.lookup(item))
+    : [contents];
+  return streams
+    .map((stream) => new TextDecoder().decode(decodePDFRawStream(stream as PDFRawStream).decode()))
+    .join("\n");
 }
 
 function configureNativeMocks(bytes: Uint8Array, pageCount = 1) {
@@ -121,17 +177,28 @@ function configureNativeMocks(bytes: Uint8Array, pageCount = 1) {
   mocks.open.mockResolvedValue("C:\\documentos\\informe.pdf");
   mocks.save.mockResolvedValue("C:\\documentos\\informe-copia.pdf");
   mocks.confirm.mockResolvedValue(true);
-  mocks.invoke.mockResolvedValue([]);
+  mocks.diskBytes = bytes;
+  mocks.readError = null;
+  mocks.commandHandler = null;
+  mocks.invoke.mockImplementation(async (command: string, args: unknown, options?: { headers?: Record<string, string> }) => {
+    if (command === "read_pdf_file") {
+      if (mocks.readError) throw mocks.readError;
+      return mocks.diskBytes.slice().buffer;
+    }
+    const handled = await mocks.commandHandler?.(command, args, options);
+    return handled ?? [];
+  });
   mocks.listen.mockResolvedValue(() => undefined);
   mocks.check.mockResolvedValue(null);
   mocks.getVersion.mockResolvedValue("0.2.8");
   mocks.close.mockResolvedValue(undefined);
   mocks.onCloseRequested.mockResolvedValue(() => undefined);
   mocks.onDragDropEvent.mockResolvedValue(() => undefined);
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-    ok: true,
-    arrayBuffer: async () => bytes.buffer,
-  }));
+}
+
+function passwordOf(options?: { headers?: Record<string, string> }): string | undefined {
+  const hex = options?.headers?.["x-password-hex"];
+  return hex === undefined ? undefined : decodeHex(hex);
 }
 
 function clickOpenPdf() {
@@ -140,6 +207,10 @@ function clickOpenPdf() {
 
 beforeEach(async () => {
   localStorage.clear();
+  // En la app la fuente Unicode se pide a /standard_fonts/; aquí se lee del disco.
+  setUnicodeFontLoader(async () => new Uint8Array(await readFile(
+    path.resolve("node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf")
+  )));
   configureNativeMocks(await createPdfBytes());
 });
 
@@ -192,29 +263,31 @@ describe("App document flows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Aceptar" }));
     act(() => handler({ payload: { type: "drop", paths: ["C:\\documentos\\uno.pdf", "C:\\documentos\\dos.pdf"] } }));
     expect(await screen.findByText("Suelta un solo archivo PDF a la vez.")).toBeTruthy();
-    expect(mocks.convertFileSrc).not.toHaveBeenCalledWith("C:\\documentos\\uno.pdf");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("read_pdf_file", { path: "C:\\documentos\\uno.pdf" });
   });
 
   it("opens a restriction-only encrypted PDF without asking for a password", async () => {
     const valid = await createPdfBytes();
     const encrypted = withEncryptDictionary(valid);
     configureNativeMocks(encrypted);
-    mocks.invoke.mockImplementation(async (command: string, args: { password?: string }) =>
-      command === "unlock_pdf" && args.password === "" ? Array.from(valid) : []);
+    mocks.commandHandler = (command, _args, options) =>
+      command === "unlock_pdf" && passwordOf(options) === "" ? valid.slice().buffer : undefined;
     render(<App />);
 
     clickOpenPdf();
 
     expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
     expect(screen.queryByText("PDF protegido con contraseña")).toBeNull();
-    expect(mocks.invoke).toHaveBeenCalledWith("unlock_pdf", expect.objectContaining({ password: "" }));
+    const unlockCall = mocks.invoke.mock.calls.find((call) => call[0] === "unlock_pdf");
+    expect(header(unlockCall!, "x-password-hex")).toBe("");
+    // Se envían los bytes en crudo, no un arreglo JSON de números.
+    expect(unlockCall![1]).toBeInstanceOf(Uint8Array);
   });
 
   it("repairs a PDF that pdf-lib cannot parse using PDFium", async () => {
     const valid = await createPdfBytes();
     configureNativeMocks(new TextEncoder().encode("esto no es un PDF que pdf-lib pueda leer"));
-    mocks.invoke.mockImplementation(async (command: string) =>
-      command === "unlock_pdf" ? Array.from(valid) : []);
+    mocks.commandHandler = (command) => command === "unlock_pdf" ? valid.slice().buffer : undefined;
     render(<App />);
 
     clickOpenPdf();
@@ -227,11 +300,11 @@ describe("App document flows", () => {
     const valid = await createPdfBytes();
     const encrypted = withEncryptDictionary(valid);
     configureNativeMocks(encrypted);
-    mocks.invoke.mockImplementation(async (command: string, args: { password?: string }) => {
-      if (command !== "unlock_pdf") return [];
-      if (args.password === "secreta123") return Array.from(valid);
+    mocks.commandHandler = (command, _args, options) => {
+      if (command !== "unlock_pdf") return undefined;
+      if (passwordOf(options) === "secreta123") return valid.slice().buffer;
       throw "La contraseña es incorrecta o el PDF no se puede desbloquear.";
-    });
+    };
     render(<App />);
 
     clickOpenPdf();
@@ -278,14 +351,13 @@ describe("App document flows", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Un PDF por página de prueba" }));
 
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("save_page_exports", expect.objectContaining({
-      directory: "C:\\exports",
-      files: expect.arrayContaining([
-        expect.objectContaining({ name: "informe-pagina-1.pdf" }),
-        expect.objectContaining({ name: "informe-pagina-2.pdf" }),
-        expect.objectContaining({ name: "informe-pagina-3.pdf" }),
-      ]),
-    })));
+    await waitFor(() => expect(pageExportCall()).toBeTruthy());
+    expect(header(pageExportCall()!, "x-directory-hex")).toBe("C:\\exports");
+    expect(exportedFileNames(pageExportCall()!)).toEqual([
+      "informe-pagina-1.pdf",
+      "informe-pagina-2.pdf",
+      "informe-pagina-3.pdf",
+    ]);
   });
 
   it("splits the open document using entered page ranges", async () => {
@@ -299,13 +371,9 @@ describe("App document flows", () => {
     mocks.open.mockResolvedValue("C:\\exports");
     fireEvent.click(screen.getByRole("button", { name: "Dividir y guardar" }));
 
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("save_page_exports", expect.objectContaining({
-      directory: "C:\\exports",
-      files: expect.arrayContaining([
-        expect.objectContaining({ name: "informe-paginas-1-2.pdf" }),
-        expect.objectContaining({ name: "informe-paginas-3.pdf" }),
-      ]),
-    })));
+    await waitFor(() => expect(pageExportCall()).toBeTruthy());
+    expect(header(pageExportCall()!, "x-directory-hex")).toBe("C:\\exports");
+    expect(exportedFileNames(pageExportCall()!)).toEqual(["informe-paginas-1-2.pdf", "informe-paginas-3.pdf"]);
   });
 
   it("saves a copy through Guardar como", async () => {
@@ -316,7 +384,7 @@ describe("App document flows", () => {
     fireEvent.keyDown(document, { key: "s", ctrlKey: true });
     await waitFor(() => expect(savedPaths()).toContain("C:\\documentos\\informe.pdf"));
     // Los PDF se guardan como bytes en crudo, no como un arreglo JSON de números.
-    expect(mocks.invoke.mock.calls.some((call) => call[0] === "save_pdf")).toBe(false);
+    expect(savedBytes("C:\\documentos\\informe.pdf")).toBeInstanceOf(Uint8Array);
     fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Guardar como/ }));
 
@@ -423,16 +491,158 @@ describe("App document flows", () => {
   });
 
   it("shows an explicit error when opening a PDF fails", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: false,
-      status: 500,
-      arrayBuffer: async () => new ArrayBuffer(0),
-    }));
+    mocks.readError = "No se pudo leer el PDF: acceso denegado";
     render(<App />);
 
     clickOpenPdf();
 
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     expect(screen.getByText("No se pudo abrir el PDF")).toBeTruthy();
+  });
+
+  it("saves every annotation with Ctrl+S, not only the first one", async () => {
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+    await waitFor(() => expect(screen.getByTestId("annotation-count").textContent).toBe("2"));
+    fireEvent.keyDown(document, { key: "s", ctrlKey: true });
+
+    await waitFor(() => expect(savedBytes("C:\\documentos\\informe.pdf")).toBeTruthy());
+    const content = await contentOf(savedBytes("C:\\documentos\\informe.pdf")!);
+    // Cada resaltado aplica su estado gráfico (transparencia) con "gs".
+    expect(content.match(/ gs\b/g)).toHaveLength(2);
+  });
+
+  it("asks before replacing unsaved changes with a PDF opened from the system", async () => {
+    let openRequested: (() => void) | undefined;
+    mocks.listen.mockImplementation(async (_event: string, handler: () => void) => {
+      openRequested = handler;
+      return () => undefined;
+    });
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+    await screen.findByText(/Cambios sin guardar|Texto resaltado/);
+
+    mocks.commandHandler = (command) => command === "take_pending_pdf_paths" ? ["C:\\documentos\\otro.pdf"] : undefined;
+    mocks.confirm.mockResolvedValueOnce(false);
+    await act(async () => openRequested?.());
+
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(
+      "Hay cambios sin guardar. ¿Quieres descartarlos y abrir otro documento?"
+    ));
+    expect(mocks.invoke).not.toHaveBeenCalledWith("read_pdf_file", { path: "C:\\documentos\\otro.pdf" });
+    expect(screen.getByText("informe.pdf")).toBeTruthy();
+  });
+
+  it("undoes changes in the order they were made", async () => {
+    const original = await createPdfBytes(1);
+    const edited = await createPdfBytes(2);
+    configureNativeMocks(original);
+    mocks.commandHandler = (command) => command === "replace_pdf_text" ? edited.slice().buffer : undefined;
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+
+    // 1) anotación, 2) edición del texto original con PDFium.
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+    fireEvent.click(screen.getByRole("button", { name: "Seleccionar texto de prueba" }));
+    fireEvent.change(screen.getByPlaceholderText("Escribe el texto"), { target: { value: "nuevo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
+    await waitFor(() => expect(screen.getByTestId("file-size").textContent).toBe(String(edited.length)));
+
+    // Deshacer revierte primero la edición del texto y conserva la anotación.
+    fireEvent.keyDown(document, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("file-size").textContent).toBe(String(original.length)));
+    expect(screen.getByTestId("annotation-count").textContent).toBe("1");
+
+    fireEvent.keyDown(document, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("annotation-count").textContent).toBe("0"));
+
+    // Rehacer vuelve a aplicar ambos cambios en el mismo orden.
+    fireEvent.keyDown(document, { key: "y", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("annotation-count").textContent).toBe("1"));
+    expect(screen.getByTestId("file-size").textContent).toBe(String(original.length));
+    fireEvent.keyDown(document, { key: "y", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("file-size").textContent).toBe(String(edited.length)));
+  });
+
+  it("restores editable annotations when undoing a page operation", async () => {
+    configureNativeMocks(await createPdfBytes(3), 3);
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar páginas de prueba" }));
+    await waitFor(() => expect(screen.getByTestId("annotation-count").textContent).toBe("0"));
+
+    fireEvent.keyDown(document, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("annotation-count").textContent).toBe("1"));
+  });
+
+  it("asks before merging over unsaved changes", async () => {
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+    mocks.confirm.mockResolvedValueOnce(false);
+    mocks.open.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unir PDF..." }));
+
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(expect.stringContaining("cambios sin guardar")));
+    expect(mocks.open).not.toHaveBeenCalled();
+  });
+
+  it("queues notices so none is lost", async () => {
+    render(<App />);
+    await waitFor(() => expect(mocks.onDragDropEvent).toHaveBeenCalled());
+    const handler = mocks.onDragDropEvent.mock.calls[0][0] as (event: {
+      payload: { type: string; paths: string[] };
+    }) => void;
+
+    act(() => handler({ payload: { type: "drop", paths: ["C:\\documentos\\imagen.png"] } }));
+    act(() => handler({ payload: { type: "drop", paths: ["C:\\uno.pdf", "C:\\dos.pdf"] } }));
+
+    expect(await screen.findByText("Formato no compatible")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Aceptar" }));
+    expect(await screen.findByText("Suelta un solo archivo PDF a la vez.")).toBeTruthy();
+  });
+
+  it("rejects text that the annotation font cannot draw", async () => {
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+    fireEvent.click(screen.getByRole("button", { name: "Editar texto" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agregar texto" }));
+    fireEvent.change(screen.getByPlaceholderText("Escribe el texto"), { target: { value: "Listo 😀" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
+
+    expect(await screen.findByText("Caracteres no disponibles")).toBeTruthy();
+    expect(screen.getByText(/no incluyen: 😀/)).toBeTruthy();
+    expect(screen.getByTestId("annotation-count").textContent).toBe("0");
+  });
+
+  it("adds text with symbols and scripts outside WinAnsi and saves it", async () => {
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+    fireEvent.click(screen.getByRole("button", { name: "Editar texto" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agregar texto" }));
+    fireEvent.change(screen.getByPlaceholderText("Escribe el texto"), { target: { value: "Total → ≥ 10 Ωmega" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar" }));
+
+    await waitFor(() => expect(screen.getByTestId("annotation-count").textContent).toBe("1"));
+    expect(screen.queryByText("Caracteres no disponibles")).toBeNull();
+
+    fireEvent.keyDown(document, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(savedBytes("C:\\documentos\\informe.pdf")).toBeTruthy());
+    expect(screen.queryByText("No se pudo guardar el PDF")).toBeNull();
   });
 });

@@ -75,13 +75,14 @@ fn save_binary_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("docx")
+            extension.eq_ignore_ascii_case("pdf")
+                || extension.eq_ignore_ascii_case("docx")
                 || extension.eq_ignore_ascii_case("xlsx")
                 || extension.eq_ignore_ascii_case("pptx")
                 || extension.eq_ignore_ascii_case("html")
         });
     if !is_supported_export {
-        return Err("Solo se permite guardar archivos .docx, .xlsx, .pptx o .html con este comando.".into());
+        return Err("Solo se permite guardar archivos .pdf, .docx, .xlsx, .pptx o .html con este comando.".into());
     }
     let bytes = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.as_slice(),

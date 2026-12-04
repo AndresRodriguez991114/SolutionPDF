@@ -473,7 +473,7 @@ function App() {
       filters: [{ name: "Documento PDF", extensions: ["pdf"] }],
     });
     if (!path) return null;
-    await invoke("save_pdf", { path, bytes: Array.from(bytes) });
+    await writeFileBytes(path, bytes);
     rememberFile(path);
     return path;
   }
@@ -508,7 +508,7 @@ function App() {
       && !await confirm("Al guardar se reemplazará el PDF protegido por una copia sin contraseña. ¿Continuar?")) return false;
     try {
       const output = await applyAnnotationsToPdf(bytes, annotations);
-      await invoke("save_pdf", { path: pdfFile, bytes: Array.from(output) });
+      await writeFileBytes(pdfFile, output);
       await persistEditableSnapshot(pdfFile, bytes, annotations, output);
       setDocumentUnlocked(false);
       setDirty(false);
@@ -572,7 +572,7 @@ function App() {
         return;
       }
 
-      await invoke("save_pdf", { path, bytes: Array.from(protectedBytes) });
+      await writeFileBytes(path, protectedBytes);
       rememberFile(path);
       setPdfProtectionDialog(null);
       setStatus("PDF protegido y guardado");
@@ -721,7 +721,9 @@ function App() {
     return Array.from(new TextEncoder().encode(text), (value) => value.toString(16).padStart(2, "0")).join("");
   }
 
-  async function saveBinaryExport(path: string, bytes: Uint8Array): Promise<void> {
+  // Envía los bytes en crudo al backend. Con save_pdf cada byte viaja como un
+  // número en JSON, lo que en PDF grandes (p. ej. unidos) dispara memoria y tiempo.
+  async function writeFileBytes(path: string, bytes: Uint8Array): Promise<void> {
     try {
       await invoke("save_binary_file", bytes, { headers: { "x-file-path-hex": encodePathHex(path) } });
     } catch (error) {
@@ -767,7 +769,7 @@ function App() {
         pageNumbers,
         onProgress: (done, total) => setWordProgress({ current: done, total }),
       });
-      await saveBinaryExport(path, bytes);
+      await writeFileBytes(path, bytes);
       setStatus("Exportado a Word");
       try {
         await invoke("open_exported_file", { path });
@@ -838,7 +840,7 @@ function App() {
         signal: abortController.signal,
         onProgress: (done, total) => setExcelProgress({ current: done, total }),
       });
-      await saveBinaryExport(path, bytes);
+      await writeFileBytes(path, bytes);
       setStatus("Exportado a Excel");
       try {
         await invoke("open_exported_file", { path });
@@ -914,7 +916,7 @@ function App() {
         pageNumbers,
         onProgress: (done, total) => setPowerPointProgress({ current: done, total }),
       });
-      await saveBinaryExport(path, bytes);
+      await writeFileBytes(path, bytes);
       setStatus("Exportado a PowerPoint");
       try {
         await invoke("open_exported_file", { path });
@@ -985,7 +987,7 @@ function App() {
         pageNumbers,
         onProgress: (done, total) => setHtmlProgress({ current: done, total }),
       });
-      await saveBinaryExport(path, new TextEncoder().encode(html));
+      await writeFileBytes(path, new TextEncoder().encode(html));
       setStatus("Exportado a HTML");
       try {
         await invoke("open_exported_file", { path });

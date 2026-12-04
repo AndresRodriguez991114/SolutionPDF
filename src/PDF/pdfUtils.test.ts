@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, PDFName, PDFRef } from "pdf-lib";
 
 import {
   addTextToPage,
@@ -95,6 +95,53 @@ describe("pdfUtils", () => {
     await expect(movePageTo(source, 0, 2)).rejects.toThrow(
       "La página de origen o destino no es válida."
     );
+  });
+
+  it("keeps metadata, form fields and bookmarks when pages are moved", async () => {
+    const pdf = await PDFDocument.create();
+    pdf.setTitle("Informe anual");
+    for (let page = 0; page < 3; page += 1) pdf.addPage([300 + page, 400]);
+    pdf.getForm().createTextField("nombre").addToPage(pdf.getPage(0));
+    pdf.catalog.set(
+      PDFName.of("Outlines"),
+      pdf.context.register(pdf.context.obj({ Type: "Outlines", Count: 0 }))
+    );
+    const source = await pdf.save();
+
+    for (const moved of [
+      await applyPageAction(source, "move-down", 1),
+      await movePagesTo(source, [1], 3),
+    ]) {
+      const result = await PDFDocument.load(moved);
+      expect(result.getTitle()).toBe("Informe anual");
+      expect(result.getForm().getFields().map((field) => field.getName())).toEqual(["nombre"]);
+      expect(result.catalog.has(PDFName.of("Outlines"))).toBe(true);
+    }
+  });
+
+  it("keeps attributes inherited from nested page tree nodes when reordering", async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([300, 400]);
+    pdf.addPage([500, 600]);
+    const [first, second] = pdf.getPages();
+    // La primera página hereda su tamaño de un nodo intermedio del árbol.
+    const rootRef = pdf.catalog.get(PDFName.of("Pages")) as PDFRef;
+    const middleRef = pdf.context.register(pdf.context.obj({
+      Type: "Pages",
+      Parent: rootRef,
+      Kids: [first.ref],
+      Count: 1,
+      MediaBox: [0, 0, 300, 400],
+    }));
+    first.node.delete(PDFName.of("MediaBox"));
+    first.node.setParent(middleRef);
+    pdf.catalog.Pages().set(PDFName.of("Kids"), pdf.context.obj([middleRef, second.ref]));
+    const source = await pdf.save();
+
+    const moved = await PDFDocument.load(await movePagesTo(source, [1], 2));
+
+    expect(moved.getPages().map((page) => [page.getWidth(), page.getHeight()]))
+      .toEqual([[500, 600], [300, 400]]);
   });
 
   it("moves selected pages together while preserving their order", async () => {

@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, degrees, rgb } from "pdf-lib";
+import { PDFDocument, PDFName, PDFNumber, PDFRef, StandardFonts, degrees, rgb } from "pdf-lib";
 import { pdfjs } from "react-pdf";
 
 export type PdfCompressionLevel = "extreme" | "recommended" | "low";
@@ -89,23 +89,46 @@ export function rotatePage(
  * Página 1 → Página 1
  * Página 2 → Página 3
  * Página 3 → Página 2
+ *
+ * Se reordena dentro del mismo documento (no se copian las páginas a uno
+ * nuevo) para conservar lo que pertenece al documento: metadatos, campos de
+ * formulario, marcadores y enlaces internos.
  */
 export async function reorderPages(
   pdf: PDFDocument,
   newOrder: number[]
 ): Promise<PDFDocument> {
-  const newPdf = await PDFDocument.create();
+  const pages = pdf.getPages();
+  if (
+    newOrder.length !== pages.length
+    || new Set(newOrder).size !== pages.length
+    || newOrder.some((index) => !Number.isInteger(index) || index < 0 || index >= pages.length)
+  ) {
+    throw new Error("El nuevo orden de páginas no es válido.");
+  }
 
-  const pages = await newPdf.copyPages(
-    pdf,
-    newOrder
-  );
+  const rootRef = pdf.catalog.get(PDFName.of("Pages"));
+  if (!(rootRef instanceof PDFRef)) throw new Error("El PDF no tiene un árbol de páginas válido.");
+  const root = pdf.catalog.Pages();
 
-  pages.forEach((page) => {
-    newPdf.addPage(page);
+  // Las páginas pasan a colgar directamente de la raíz. Los atributos que
+  // heredaban de nodos intermedios se copian a cada página para no perderlos.
+  const inheritable = ["Resources", "MediaBox", "CropBox", "Rotate"].map((key) => PDFName.of(key));
+  const kids = newOrder.map((index) => {
+    const page = pages[index];
+    for (const key of inheritable) {
+      if (!page.node.has(key)) {
+        const value = page.node.getInheritableAttribute(key);
+        if (value) page.node.set(key, value);
+      }
+    }
+    page.node.setParent(rootRef);
+    return page.ref;
   });
 
-  return newPdf;
+  root.set(PDFName.of("Kids"), pdf.context.obj(kids));
+  root.set(PDFName.of("Count"), PDFNumber.of(kids.length));
+  return pdf;
 }
 
 export async function movePageTo(

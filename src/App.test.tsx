@@ -104,6 +104,18 @@ function withEncryptDictionary(bytes: Uint8Array): Uint8Array {
   return Uint8Array.from(encrypted, (character) => character.charCodeAt(0));
 }
 
+// Rutas de los archivos guardados, ya sea por save_binary_file (bytes en crudo,
+// ruta en hexadecimal en una cabecera) o por el guardado JSON save_pdf.
+function savedPaths(): string[] {
+  return mocks.invoke.mock.calls.flatMap((call) => {
+    if (call[0] === "save_pdf") return [(call[1] as { path: string }).path];
+    if (call[0] !== "save_binary_file") return [];
+    const hex = (call[2] as { headers: Record<string, string> }).headers["x-file-path-hex"];
+    const bytes = Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+    return [new TextDecoder().decode(bytes)];
+  });
+}
+
 function configureNativeMocks(bytes: Uint8Array, pageCount = 1) {
   mocks.pageCount = pageCount;
   mocks.open.mockResolvedValue("C:\\documentos\\informe.pdf");
@@ -253,9 +265,7 @@ describe("App document flows", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Extraer páginas de prueba" }));
 
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("save_pdf", expect.objectContaining({
-      path: "C:\\documentos\\informe-copia.pdf",
-    })));
+    await waitFor(() => expect(savedPaths()).toContain("C:\\documentos\\informe-copia.pdf"));
     expect(screen.getByText("informe.pdf")).toBeTruthy();
   });
 
@@ -304,20 +314,15 @@ describe("App document flows", () => {
     clickOpenPdf();
     await screen.findByTestId("pdf-viewer");
     fireEvent.keyDown(document, { key: "s", ctrlKey: true });
-    await waitFor(() => {
-      expect(mocks.invoke.mock.calls.some((call) =>
-        call[0] === "save_pdf"
-        && (call[1] as { path?: string }).path === "C:\\documentos\\informe.pdf"
-      )).toBe(true);
-    });
+    await waitFor(() => expect(savedPaths()).toContain("C:\\documentos\\informe.pdf"));
+    // Los PDF se guardan como bytes en crudo, no como un arreglo JSON de números.
+    expect(mocks.invoke.mock.calls.some((call) => call[0] === "save_pdf")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Archivo" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Guardar como/ }));
 
     await waitFor(() => {
       expect(mocks.save).toHaveBeenCalled();
-      expect(mocks.invoke).toHaveBeenCalledWith("save_pdf", expect.objectContaining({
-        path: "C:\\documentos\\informe-copia.pdf",
-      }));
+      expect(savedPaths()).toContain("C:\\documentos\\informe-copia.pdf");
     });
   });
 

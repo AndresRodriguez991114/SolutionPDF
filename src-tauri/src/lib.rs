@@ -45,11 +45,6 @@ fn shared_pdfium() -> Result<&'static pdfium_bundled::pdfium_render::prelude::Pd
 }
 
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
-#[tauri::command]
 fn save_pdf(path: String, bytes: Vec<u8>) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| error.to_string())
 }
@@ -589,7 +584,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            greet,
             save_pdf,
             save_binary_file,
             save_page_exports,

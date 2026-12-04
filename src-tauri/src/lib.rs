@@ -720,6 +720,64 @@ mod tests {
         assert_eq!(document.pages().len(), 1);
     }
 
+    fn encrypt_with_passwords(bytes: Vec<u8>, user_password: &str, owner_password: &str) -> Vec<u8> {
+        use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+        use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+        use std::{collections::BTreeMap, sync::Arc};
+
+        let mut document = lopdf::Document::load_mem(&bytes).unwrap();
+        let crypt_filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+        let key = [7u8; 32];
+        let encryption = EncryptionState::try_from(EncryptionVersion::V5 {
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), crypt_filter)]),
+            file_encryption_key: &key,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password,
+            user_password,
+            permissions: Permissions::PRINTABLE,
+        })
+        .unwrap();
+        document.encrypt(&encryption).unwrap();
+        let mut output = Vec::new();
+        document.save_to(&mut output).unwrap();
+        output
+    }
+
+    #[test]
+    fn opens_restriction_only_encrypted_pdf_without_a_password() {
+        // PDF con contraseña de propietario pero sin contraseña de apertura:
+        // cualquier visor lo abre sin preguntar, así que la app también debe.
+        let restricted = encrypt_with_passwords(minimal_text_pdf(), "", "owner-secret");
+        let bytes = unlock_pdf(restricted, String::new())
+            .expect("a PDF without an open password should unlock with an empty password");
+        let document = shared_pdfium()
+            .unwrap()
+            .load_pdf_from_byte_vec(bytes, None)
+            .unwrap();
+        assert_eq!(document.pages().len(), 1);
+    }
+
+    #[test]
+    fn rebuilds_pdf_with_a_broken_cross_reference_table() {
+        let mut damaged = minimal_text_pdf();
+        let xref = damaged
+            .windows(4)
+            .rposition(|window| window == b"xref")
+            .expect("test PDF has an xref table");
+        damaged.truncate(xref);
+        damaged.extend_from_slice(b"xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 99 /Root 1 0 R >>\nstartxref\n9999999\n%%EOF");
+
+        let bytes = unlock_pdf(damaged, String::new())
+            .expect("PDFium should repair a PDF whose cross-reference table is wrong");
+        let document = shared_pdfium()
+            .unwrap()
+            .load_pdf_from_byte_vec(bytes, None)
+            .unwrap();
+        assert_eq!(document.pages().len(), 1);
+    }
+
     #[test]
     fn protects_pdf_with_a_password_and_allows_full_access_after_unlocking() {
         let password = "test-password";

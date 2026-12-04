@@ -368,8 +368,22 @@ function App() {
     try {
       await PDFDocument.load(bytes);
       return { bytes, wasUnlocked: false };
-    } catch (error) {
-      if (!errorMessage(error).toLowerCase().includes("encrypt")) throw error;
+    } catch (loadError) {
+      const isEncrypted = errorMessage(loadError).toLowerCase().includes("encrypt");
+      // PDFium abre muchos PDF que pdf-lib rechaza: los cifrados solo con
+      // restricciones (sin contraseña de apertura, muy comunes en bancos y
+      // facturas) y los que tienen la estructura interna dañada. Se intenta
+      // primero sin contraseña y solo se pide una si de verdad hace falta.
+      try {
+        const rebuilt = new Uint8Array(await invoke<number[]>("unlock_pdf", {
+          bytes: Array.from(bytes),
+          password: "",
+        }));
+        await PDFDocument.load(rebuilt);
+        return { bytes: rebuilt, wasUnlocked: isEncrypted };
+      } catch {
+        if (!isEncrypted) throw loadError;
+      }
     }
 
     let passwordError: string | null = null;
@@ -1972,8 +1986,6 @@ function App() {
             <PdfViewer
               key={documentRevision}
               file={pdfBytes}
-              sourcePath={pdfFile}
-              hasUnsavedChanges={dirty || annotations.length > 0 || documentUnlocked}
               printRequest={printRequest}
               onPrintReady={handlePrintReady}
               onPrintError={handlePrintError}

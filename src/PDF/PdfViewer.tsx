@@ -1,5 +1,4 @@
 import { Document, Page, pdfjs } from "react-pdf";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -48,8 +47,6 @@ const THUMBNAIL_OVERSCAN = 4;
 
 interface PdfViewerProps {
   file: Uint8Array | null;
-  sourcePath: string;
-  hasUnsavedChanges: boolean;
   printRequest: number;
   onPrintReady: (request: number) => void;
   onPrintError: (error: Error) => void;
@@ -110,8 +107,6 @@ function highlightSearchText(text: string, query: string): string {
 
 function PdfViewer({
   file,
-  sourcePath,
-  hasUnsavedChanges,
   printRequest,
   onPrintReady,
   onPrintError,
@@ -215,10 +210,13 @@ function PdfViewer({
     width: number;
     height: number;
   } | null>(null);
-  const documentSource = useMemo(() => {
-    if (!hasUnsavedChanges) return convertFileSrc(sourcePath);
-    return file ? { data: new Uint8Array(file) } : null;
-  }, [file, hasUnsavedChanges, sourcePath]);
+  // Siempre se renderizan los bytes ya cargados en memoria. Leer el archivo de
+  // nuevo por el protocolo asset:// hacía que pdf.js pidiera rangos que Tauri
+  // recorta a 1000 KB, y los PDF grandes (p. ej. los unidos) no terminaban de abrir.
+  const documentSource = useMemo(
+    () => (file ? { data: new Uint8Array(file) } : null),
+    [file]
+  );
 
   zoomRef.current = zoom;
   onZoomChangeRef.current = onZoomChange;

@@ -96,6 +96,14 @@ async function createPdfBytes(pageCount = 1): Promise<Uint8Array> {
   return pdf.save();
 }
 
+// Mismo PDF con /Encrypt en el trailer, editado byte a byte (latin1) para no
+// corromper los flujos binarios: pdf-lib lo rechaza como cifrado.
+function withEncryptDictionary(bytes: Uint8Array): Uint8Array {
+  const text = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+  const encrypted = text.replace("/Root", "/Encrypt << /Filter /Standard >> /Root");
+  return Uint8Array.from(encrypted, (character) => character.charCodeAt(0));
+}
+
 function configureNativeMocks(bytes: Uint8Array, pageCount = 1) {
   mocks.pageCount = pageCount;
   mocks.open.mockResolvedValue("C:\\documentos\\informe.pdf");
@@ -173,6 +181,53 @@ describe("App document flows", () => {
     act(() => handler({ payload: { type: "drop", paths: ["C:\\documentos\\uno.pdf", "C:\\documentos\\dos.pdf"] } }));
     expect(await screen.findByText("Suelta un solo archivo PDF a la vez.")).toBeTruthy();
     expect(mocks.convertFileSrc).not.toHaveBeenCalledWith("C:\\documentos\\uno.pdf");
+  });
+
+  it("opens a restriction-only encrypted PDF without asking for a password", async () => {
+    const valid = await createPdfBytes();
+    const encrypted = withEncryptDictionary(valid);
+    configureNativeMocks(encrypted);
+    mocks.invoke.mockImplementation(async (command: string, args: { password?: string }) =>
+      command === "unlock_pdf" && args.password === "" ? Array.from(valid) : []);
+    render(<App />);
+
+    clickOpenPdf();
+
+    expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
+    expect(screen.queryByText("PDF protegido con contraseña")).toBeNull();
+    expect(mocks.invoke).toHaveBeenCalledWith("unlock_pdf", expect.objectContaining({ password: "" }));
+  });
+
+  it("repairs a PDF that pdf-lib cannot parse using PDFium", async () => {
+    const valid = await createPdfBytes();
+    configureNativeMocks(new TextEncoder().encode("esto no es un PDF que pdf-lib pueda leer"));
+    mocks.invoke.mockImplementation(async (command: string) =>
+      command === "unlock_pdf" ? Array.from(valid) : []);
+    render(<App />);
+
+    clickOpenPdf();
+
+    expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
+    expect(screen.queryByText("No se pudo abrir el PDF")).toBeNull();
+  });
+
+  it("still asks for the password when the PDF needs one to open", async () => {
+    const valid = await createPdfBytes();
+    const encrypted = withEncryptDictionary(valid);
+    configureNativeMocks(encrypted);
+    mocks.invoke.mockImplementation(async (command: string, args: { password?: string }) => {
+      if (command !== "unlock_pdf") return [];
+      if (args.password === "secreta123") return Array.from(valid);
+      throw "La contraseña es incorrecta o el PDF no se puede desbloquear.";
+    });
+    render(<App />);
+
+    clickOpenPdf();
+
+    expect(await screen.findByText("PDF protegido con contraseña")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Contraseña del PDF"), { target: { value: "secreta123" } });
+    fireEvent.submit(screen.getByLabelText("Contraseña del PDF").closest("form")!);
+    expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
   });
 
   it("deletes selected pages after one confirmation and keeps a page", async () => {

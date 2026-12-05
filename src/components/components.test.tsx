@@ -240,6 +240,14 @@ describe("StatusBar", () => {
     expect(screen.getByRole("status").textContent).toContain("Cambios sin guardar  |  informe.pdf");
   });
 
+  it("marks the indicator only while changes are pending", () => {
+    const { container, rerender } = render(<StatusBar fileName="informe.pdf" status="Cambios sin guardar" pending />);
+    expect(container.querySelector(".status-dot")?.classList.contains("pending")).toBe(true);
+
+    rerender(<StatusBar fileName="informe.pdf" status="Guardado a las 10:00" />);
+    expect(container.querySelector(".status-dot")?.classList.contains("pending")).toBe(false);
+  });
+
   it("announces local offline state without an open document", () => {
     render(<StatusBar fileName={undefined} status="Listo" />);
 

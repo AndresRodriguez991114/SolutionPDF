@@ -11,6 +11,8 @@ export interface AppPreferences {
   thumbnailsPanelCollapsed: boolean;
   documentsPanelWidth: number;
   thumbnailsPanelWidth: number;
+  /** Guarda una copia de recuperación mientras hay cambios sin guardar. */
+  autosaveRecovery: boolean;
 }
 
 export const defaultPreferences: AppPreferences = {
@@ -20,6 +22,7 @@ export const defaultPreferences: AppPreferences = {
   thumbnailsPanelCollapsed: false,
   documentsPanelWidth: 258,
   thumbnailsPanelWidth: 190,
+  autosaveRecovery: true,
 };
 
 export function readRecentFiles(): string[] {
@@ -69,6 +72,7 @@ export function readPreferences(): AppPreferences {
       thumbnailsPanelCollapsed: flag(parsed.thumbnailsPanelCollapsed, defaultPreferences.thumbnailsPanelCollapsed),
       documentsPanelWidth: boundedWidth(parsed.documentsPanelWidth, defaultPreferences.documentsPanelWidth, 180, 420),
       thumbnailsPanelWidth: boundedWidth(parsed.thumbnailsPanelWidth, defaultPreferences.thumbnailsPanelWidth, 140, 340),
+      autosaveRecovery: flag(parsed.autosaveRecovery, defaultPreferences.autosaveRecovery),
     };
   } catch {
     return defaultPreferences;

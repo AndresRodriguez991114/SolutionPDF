@@ -21,7 +21,20 @@ const mocks = vi.hoisted(() => ({
   diskBytes: new Uint8Array() as Uint8Array,
   readError: null as string | null,
   commandHandler: null as null | ((command: string, args: unknown, options?: { headers?: Record<string, string> }) => unknown),
+  // Copia de recuperación en memoria (jsdom no tiene IndexedDB).
+  recovery: null as null | import("./recovery").RecoveryRecord,
 }));
+
+vi.mock("./recovery", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./recovery")>();
+  return {
+    ...actual,
+    AUTOSAVE_DELAY_MS: 20,
+    readRecovery: async () => mocks.recovery,
+    writeRecovery: async (record: import("./recovery").RecoveryRecord) => { mocks.recovery = record; },
+    clearRecovery: async () => { mocks.recovery = null; },
+  };
+});
 
 vi.mock("@tauri-apps/api/app", () => ({
   getVersion: mocks.getVersion,
@@ -207,6 +220,7 @@ function clickOpenPdf() {
 
 beforeEach(async () => {
   localStorage.clear();
+  mocks.recovery = null;
   // En la app la fuente Unicode se pide a /standard_fonts/; aquí se lee del disco.
   setUnicodeFontLoader(async () => new Uint8Array(await readFile(
     path.resolve("node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf")
@@ -238,6 +252,78 @@ describe("App home screen", () => {
     await waitFor(() => expect(mocks.open).toHaveBeenCalled());
     expect(screen.queryByRole("dialog", { name: "Proteger PDF con contraseña" })).toBeNull();
     expect(screen.queryByTestId("pdf-viewer")).toBeNull();
+  });
+});
+
+describe("App autosave and recovery", () => {
+  it("keeps a recovery copy while there are unsaved changes and removes it after saving", async () => {
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+
+    await waitFor(() => expect(mocks.recovery?.annotations).toHaveLength(1));
+    expect(mocks.recovery?.path).toBe("C:\\documentos\\informe.pdf");
+    expect(await screen.findByText(/copia de recuperación a las/)).toBeTruthy();
+    expect(savedPaths()).toEqual([]);
+
+    fireEvent.keyDown(document, { key: "s", ctrlKey: true });
+
+    await waitFor(() => expect(mocks.recovery).toBeNull());
+    expect(await screen.findByText(/Guardado a las/)).toBeTruthy();
+  });
+
+  it("offers the copy after an unexpected close and restores the pending changes", async () => {
+    const bytes = await createPdfBytes();
+    mocks.recovery = {
+      path: "C:\\documentos\\informe.pdf",
+      bytes: Uint8Array.from(bytes).buffer,
+      annotations: [{ id: "h1", kind: "highlight", pageNumber: 1, x: 0.1, y: 0.2, width: 0.2, height: 0.05 }],
+      savedAt: Date.now(),
+    };
+    render(<App />);
+
+    const offer = await screen.findByRole("alertdialog", { name: "¿Recuperar los cambios sin guardar?" });
+    expect(offer.textContent).toContain("“informe.pdf”");
+    expect(offer.textContent).toContain("hoy a las");
+    fireEvent.click(within(offer).getByRole("button", { name: "Recuperar" }));
+
+    await screen.findByTestId("pdf-viewer");
+    expect(screen.getByTestId("annotation-count").textContent).toBe("1");
+    expect(screen.getByText(/Cambios sin guardar/)).toBeTruthy();
+    expect(mocks.recovery).not.toBeNull();
+  });
+
+  it("deletes the copy when the user declines to recover it", async () => {
+    mocks.recovery = {
+      path: null,
+      bytes: Uint8Array.from(await createPdfBytes()).buffer,
+      annotations: [],
+      savedAt: Date.now(),
+    };
+    render(<App />);
+
+    const offer = await screen.findByRole("alertdialog", { name: "¿Recuperar los cambios sin guardar?" });
+    expect(offer.textContent).toContain("un documento");
+    fireEvent.click(within(offer).getByRole("button", { name: "Descartar" }));
+
+    await waitFor(() => expect(mocks.recovery).toBeNull());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByTestId("pdf-viewer")).toBeNull();
+  });
+
+  it("does not keep copies when the preference is turned off", async () => {
+    localStorage.setItem("solutionpdf.preferences", JSON.stringify({ autosaveRecovery: false }));
+    render(<App />);
+    clickOpenPdf();
+    await screen.findByTestId("pdf-viewer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resaltar selección" }));
+    await screen.findByText(/Cambios sin guardar/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(mocks.recovery).toBeNull();
   });
 });
 

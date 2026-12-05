@@ -23,6 +23,7 @@ import {
   Settings,
   HardDrive,
   Save,
+  History,
   Lock,
   ShieldCheck,
   CircleCheck,
@@ -55,6 +56,15 @@ import StatusBar from "./components/StatusBar";
 import DialogHeading from "./components/DialogHeading";
 import WelcomeScreen, { type QuickAction } from "./components/WelcomeScreen";
 import PasswordField from "./components/PasswordField";
+import {
+  AUTOSAVE_DELAY_MS,
+  clearRecovery,
+  describeRecoveryTime,
+  formatClockTime,
+  readRecovery,
+  writeRecovery,
+  type RecoveryRecord,
+} from "./recovery";
 import {
   applyAnnotationsToPdf,
   applyPageAction,
@@ -305,6 +315,7 @@ function App() {
     thumbnailsPanelCollapsed,
     documentsPanelWidth,
     thumbnailsPanelWidth,
+    autosaveRecovery,
   } = preferences;
   const [readingMode, setReadingMode] = useState(false);
   const [dropActive, setDropActive] = useState(false);
@@ -312,6 +323,13 @@ function App() {
   const [pdfSearchRequest, setPdfSearchRequest] = useState(0);
   const [status, setStatus] = useState("Listo");
   const [documentUnlocked, setDocumentUnlocked] = useState(false);
+  // Recuperación tras un cierre inesperado: la copia que se ofrece al iniciar,
+  // si ya se consultó (no se escribe ni se borra nada antes) y cuándo se hizo
+  // la última copia del documento abierto.
+  const [recoveryOffer, setRecoveryOffer] = useState<RecoveryRecord | null>(null);
+  const [recoveryReady, setRecoveryReady] = useState(false);
+  const [autosavedAt, setAutosavedAt] = useState<number | null>(null);
+  const recoveryStoredRef = useRef(false);
   const [mergeProgress, setMergeProgress] = useState<MergeProgress | null>(null);
   const mergeInProgressRef = useRef(false);
   const checkingUpdatesRef = useRef(false);
@@ -553,7 +571,7 @@ function App() {
         setPdfFile(path);
         setDocumentUnlocked(false);
         setDirty(false);
-        setStatus("Guardado");
+        setStatus(`Guardado a las ${formatClockTime(Date.now())}`);
         return true;
       }
       return false;
@@ -575,7 +593,7 @@ function App() {
       await persistEditableSnapshot(pdfFile, bytes, annotations, output);
       setDocumentUnlocked(false);
       setDirty(false);
-      setStatus("Guardado");
+      setStatus(`Guardado a las ${formatClockTime(Date.now())}`);
       return true;
     } catch (error) {
       notify("No se pudo guardar el PDF", `${errorMessage(error)}\nPrueba con “Guardar como...” en otra ubicación.`);
@@ -1552,6 +1570,32 @@ function App() {
     setStatus("Documento cerrado");
   }
 
+  /** Abre la copia de recuperación como documento con cambios sin guardar. */
+  function restoreRecovery(record: RecoveryRecord) {
+    setRecoveryOffer(null);
+    setPdfFile(record.path);
+    setDocumentBytes(new Uint8Array(record.bytes));
+    setDocumentUnlocked(false);
+    setCurrentPage(1);
+    setPageCount(0);
+    resetHistory();
+    replaceAnnotations(record.annotations);
+    setDirty(true);
+    setAutosavedAt(record.savedAt);
+    if (record.path) rememberFile(record.path);
+    setStatus("Cambios recuperados");
+    setRecoveryReady(true);
+  }
+
+  function discardRecovery() {
+    setRecoveryOffer(null);
+    recoveryStoredRef.current = false;
+    void clearRecovery().catch((error: unknown) => {
+      console.warn("SolutionsPDF: no se pudo borrar la copia de recuperación", error);
+    });
+    setRecoveryReady(true);
+  }
+
   async function handleExit() {
     try {
       await getCurrentWindow().close();
@@ -1563,6 +1607,15 @@ function App() {
   async function finishWindowClose() {
     closeApprovedRef.current = true;
     setCloseConfirmationOpen(false);
+    // Cerrar desde aquí es una decisión explícita (guardar o descartar): la
+    // copia de recuperación ya no hace falta. Si sigue pendiente la oferta de
+    // recuperar una sesión anterior, se conserva para el próximo inicio.
+    if (recoveryStoredRef.current && !recoveryOffer) {
+      recoveryStoredRef.current = false;
+      await clearRecovery().catch((error: unknown) => {
+        console.warn("SolutionsPDF: no se pudo borrar la copia de recuperación", error);
+      });
+    }
     try {
       await getCurrentWindow().close();
     } catch (error) {
@@ -1883,6 +1936,61 @@ function App() {
     };
   }, [dirty]);
 
+  // Al iniciar, comprueba si quedó una copia de recuperación de una sesión
+  // que se cerró sin guardar.
+  useEffect(() => {
+    let active = true;
+    readRecovery()
+      .then((record) => {
+        if (!active) return;
+        if (record) {
+          recoveryStoredRef.current = true;
+          setRecoveryOffer(record);
+        } else {
+          setRecoveryReady(true);
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn("SolutionsPDF: no se pudo leer la copia de recuperación", error);
+        if (active) setRecoveryReady(true);
+      });
+    return () => { active = false; };
+  }, []);
+
+  // Guardado automático: tras un momento sin cambios escribe una copia de
+  // recuperación. Nunca toca el PDF original. Los documentos desbloqueados no
+  // se copian para no dejar su contenido descifrado en el disco.
+  useEffect(() => {
+    if (!recoveryReady) return;
+    const eligible = dirty && autosaveRecovery && !documentUnlocked && pdfBytes !== null;
+    if (!eligible) {
+      if (recoveryStoredRef.current) {
+        recoveryStoredRef.current = false;
+        void clearRecovery().catch((error: unknown) => {
+          console.warn("SolutionsPDF: no se pudo borrar la copia de recuperación", error);
+        });
+      }
+      setAutosavedAt(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (closeApprovedRef.current) return;
+      const savedAt = Date.now();
+      recoveryStoredRef.current = true;
+      writeRecovery({
+        path: pdfFile,
+        bytes: Uint8Array.from(pdfBytes).buffer,
+        annotations,
+        savedAt,
+      })
+        .then(() => setAutosavedAt(savedAt))
+        .catch((error: unknown) => {
+          console.warn("SolutionsPDF: no se pudo guardar la copia de recuperación", error);
+        });
+    }, AUTOSAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [recoveryReady, dirty, autosaveRecovery, documentUnlocked, pdfBytes, pdfFile, annotations]);
+
   return (
     <div className={`app ${readingMode ? "reading-mode" : ""}`}>
 
@@ -2032,7 +2140,15 @@ function App() {
       </main>
 
       {/* BARRA INFERIOR */}
-      <StatusBar fileName={fileName} status={dirty ? "Cambios sin guardar" : status} />
+      <StatusBar
+        fileName={fileName}
+        pending={dirty}
+        status={dirty
+          ? autosavedAt
+            ? `Cambios sin guardar · copia de recuperación a las ${formatClockTime(autosavedAt)}`
+            : "Cambios sin guardar"
+          : status}
+      />
 
       {mergeProgress && (
         <aside className="merge-progress" role="status" aria-live="polite">
@@ -2726,6 +2842,30 @@ function App() {
         </div>
       )}
 
+      {recoveryOffer && (
+        <div className="dialog-backdrop" role="presentation">
+          <section className="app-dialog compact-dialog" role="alertdialog" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-description">
+            <DialogHeading id="recovery-title" icon={<History size={20} />} title="¿Recuperar los cambios sin guardar?">
+              <span id="recovery-description">
+                SolutionsPDF se cerró sin guardar los cambios de{" "}
+                {recoveryOffer.path ? `“${recoveryOffer.path.split(/[\\/]/).pop()}”` : "un documento"}.
+                {" "}Hay una copia de {describeRecoveryTime(recoveryOffer.savedAt)}.
+              </span>
+            </DialogHeading>
+            <p className="dialog-info">
+              <ShieldCheck size={14} aria-hidden="true" />
+              Al recuperarla se abre con los cambios pendientes; el archivo original no se modifica hasta que guardes.
+            </p>
+            <div className="dialog-footer">
+              <button type="button" className="dialog-danger" onClick={discardRecovery}>Descartar</button>
+              <div className="dialog-footer-actions">
+                <button type="button" className="dialog-primary" autoFocus onClick={() => restoreRecovery(recoveryOffer)}>Recuperar</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
       {closeConfirmationOpen && (
         <div className="dialog-backdrop" role="presentation">
           <section className="app-dialog compact-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-confirmation-title">
@@ -2926,6 +3066,19 @@ function App() {
                   className="preference-switch"
                   checked={showThumbnails}
                   onChange={(event) => updatePreferences({ showThumbnails: event.target.checked })}
+                />
+              </label>
+              <label className="preference-row preference-switch-row">
+                <div className="preference-copy">
+                  <strong>Guardar copias de recuperación</strong>
+                  <span>Si la aplicación se cierra sin guardar, podrás recuperar los cambios. El PDF original no se modifica.</span>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="preference-switch"
+                  checked={autosaveRecovery}
+                  onChange={(event) => updatePreferences({ autosaveRecovery: event.target.checked })}
                 />
               </label>
             </div>

@@ -44,6 +44,8 @@ La versión 0.5.0 renueva la interfaz sin cambiar la identidad de la aplicación
   páginas escaneadas.
 - Guardar, guardar como e imprimir.
 - Recuperar anotaciones editables mientras el archivo original no cambie.
+- Guardar automáticamente una copia de recuperación mientras hay cambios sin
+  guardar y ofrecer recuperarla si la aplicación se cierra de forma inesperada.
 - Buscar actualizaciones desde la aplicación.
 
 Consulta [ROADMAP.md](./ROADMAP.md) para ver las mejoras planificadas.
@@ -92,6 +94,9 @@ Ejecuta TypeScript y la compilación de producción:
 npm run build
 ```
 
+Las pruebas y la compilación se ejecutan automáticamente en GitHub Actions en
+cada push a `main` y en cada pull request (`.github/workflows/ci.yml`).
+
 Las pruebas Rust del backend se pueden ejecutar desde `src-tauri`:
 
 ```bash
@@ -126,7 +131,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 Los PDFs se leen y procesan en el dispositivo. Las rutas recientes y las
 preferencias se almacenan localmente en `localStorage`; el estado editable y
-las anotaciones se guardan en IndexedDB. La aplicación solo necesita conexión
+las anotaciones se guardan en IndexedDB, igual que la copia de recuperación de
+los cambios sin guardar, que se borra al guardar o descartar. Los documentos
+abiertos con contraseña no generan copia, para no dejar su contenido descifrado
+en el disco. La aplicación solo necesita conexión
 para consultar actualizaciones.
 
 ## Configuración recomendada del IDE

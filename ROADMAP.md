@@ -113,9 +113,9 @@ cuando esté terminado.
 - [ ] Añadir una paleta de comandos (`Ctrl+K`).
 - [ ] Permitir personalizar atajos de teclado.
 - [ ] Añadir historial visible de acciones recientes.
-- [ ] Añadir guardado automático opcional.
-- [ ] Añadir recuperación después de un cierre inesperado.
-- [ ] Mostrar cuándo se guardó el documento por última vez.
+- [x] Añadir guardado automático opcional (copia de recuperación; nunca sobrescribe el PDF original).
+- [x] Añadir recuperación después de un cierre inesperado.
+- [x] Mostrar cuándo se guardó el documento por última vez.
 - [ ] Añadir versiones anteriores del documento.
 
 ## Fase 8b: Renovación de la interfaz (0.5.0)
@@ -153,8 +153,8 @@ Trabajo completado en la versión 0.5.0, fuera del plan original.
 - [ ] Documentar el proceso de publicación para Windows.
 - [ ] Verificar instalador, desinstalador y asociación con archivos PDF.
 - [x] Verificar que los artefactos generados no se incluyan accidentalmente en Git.
-- [ ] Configurar validaciones automáticas en CI.
-- [ ] Ejecutar compilación y pruebas automáticamente en cada cambio (hoy solo se ejecutan al publicar una versión).
+- [x] Configurar validaciones automáticas en CI.
+- [x] Ejecutar compilación y pruebas automáticamente en cada cambio (`.github/workflows/ci.yml`).
 
 ## Próximo ciclo recomendado
 
@@ -163,7 +163,7 @@ Para empezar con entregas de alto impacto, se recomienda este orden:
 - [x] Actualizar documentación y añadir pruebas base.
 - [x] Añadir arrastrar y soltar.
 - [x] Añadir selección múltiple y extracción de páginas.
-- [ ] Añadir guardado automático y recuperación.
+- [x] Añadir guardado automático y recuperación.
 - [ ] Añadir pestañas.
 - [ ] Añadir OCR.
 - [ ] Añadir redacción segura.

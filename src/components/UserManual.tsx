@@ -1,13 +1,27 @@
-import { useState } from "react";
-import { X } from "lucide-react";
+import { useMemo, useState, type ComponentType } from "react";
+import {
+  FolderOpen,
+  Keyboard,
+  Layers,
+  PanelsTopLeft,
+  PenLine,
+  Rocket,
+  Search,
+  SearchX,
+  X,
+  type LucideProps,
+} from "lucide-react";
 
 interface ManualTopic {
   title: string;
   body: string;
+  /** Atajos que se muestran como teclas: [combinación, acción]. */
+  shortcuts?: [string, string][];
 }
 
 interface ManualSection {
   id: string;
+  icon: ComponentType<LucideProps>;
   label: string;
   eyebrow: string;
   title: string;
@@ -18,6 +32,7 @@ interface ManualSection {
 const sections: ManualSection[] = [
   {
     id: "inicio",
+    icon: Rocket,
     label: "Primeros pasos",
     eyebrow: "01 / INICIO",
     title: "Trabaja con tus PDF",
@@ -30,6 +45,7 @@ const sections: ManualSection[] = [
   },
   {
     id: "archivos",
+    icon: FolderOpen,
     label: "Archivos",
     eyebrow: "02 / DOCUMENTOS",
     title: "Abrir, unir e imprimir",
@@ -52,6 +68,7 @@ const sections: ManualSection[] = [
   },
   {
     id: "paginas",
+    icon: Layers,
     label: "Páginas",
     eyebrow: "03 / ORGANIZACIÓN",
     title: "Ordena y modifica páginas",
@@ -66,6 +83,7 @@ const sections: ManualSection[] = [
   },
   {
     id: "anotar",
+    icon: PenLine,
     label: "Texto y firmas",
     eyebrow: "04 / ANOTACIÓN",
     title: "Edita, resalta y firma",
@@ -79,6 +97,7 @@ const sections: ManualSection[] = [
   },
   {
     id: "vista",
+    icon: PanelsTopLeft,
     label: "Vista y paneles",
     eyebrow: "05 / VISUALIZACIÓN",
     title: "Ajusta el espacio de trabajo",
@@ -87,19 +106,28 @@ const sections: ManualSection[] = [
       { title: "Zoom del PDF", body: "En Ver, usa Aumentar zoom, Reducir zoom o Ajustar a la ventana. Ctrl++ acerca, Ctrl+- aleja y Ctrl+0 restablece el 100%. La rueda sobre la hoja ajusta el zoom; fuera de ella desplaza el documento." },
       { title: "Paneles laterales", body: "Usa la flecha de cada borde para contraer o expandir Documentos locales y Páginas por separado. Arrastra el divisor para cambiar el ancho. El estado y el ancho se guardan automáticamente." },
       { title: "Miniaturas y modo de lectura", body: "Ver > Mostrar/Ocultar miniaturas controla el panel de páginas. En Preferencias puedes decidir si aparecen al abrir un documento. Modo de lectura oculta las barras de la app para dar más espacio al documento." },
-      { title: "Preferencias", body: "Abre Archivo > Preferencias para elegir el zoom inicial y si se muestran miniaturas al abrir un PDF." },
+      { title: "Preferencias", body: "Abre Editar > Preferencias para elegir el zoom inicial y si se muestran miniaturas al abrir un PDF." },
     ],
   },
   {
     id: "atajos",
+    icon: Keyboard,
     label: "Atajos y ayuda",
     eyebrow: "06 / REFERENCIA",
     title: "Atajos de teclado",
     introduction: "Los atajos principales también aparecen junto a las acciones correspondientes en los menús.",
     topics: [
       { title: "Buscar en un PDF", body: "Pulsa Ctrl+Espacio, escribe el texto y presiona Enter. El panel muestra fragmentos, coincidencias por página y resalta los resultados; selecciónalos o usa las flechas para recorrerlos. Ctrl+F sigue buscando documentos recientes. Los PDF escaneados sin texto reconocible requieren OCR y no se pueden buscar." },
-      { title: "Archivos y edición", body: "Ctrl+O abrir · Ctrl+S guardar · Ctrl+Shift+S guardar como · Ctrl+Z deshacer · Ctrl+Y rehacer · Ctrl+P imprimir." },
-      { title: "Zoom y texto", body: "Ctrl++ acercar · Ctrl+- alejar · Ctrl+0 restablecer zoom · Ctrl+Enter confirmar texto. En algunos teclados, para escribir + hay que mantener Shift." },
+      {
+        title: "Archivos y edición",
+        body: "Atajos para abrir, guardar, deshacer e imprimir.",
+        shortcuts: [["Ctrl+O", "Abrir"], ["Ctrl+S", "Guardar"], ["Ctrl+Shift+S", "Guardar como"], ["Ctrl+Z", "Deshacer"], ["Ctrl+Y", "Rehacer"], ["Ctrl+P", "Imprimir"]],
+      },
+      {
+        title: "Zoom y texto",
+        body: "En algunos teclados, para escribir + hay que mantener Shift.",
+        shortcuts: [["Ctrl++", "Acercar"], ["Ctrl+-", "Alejar"], ["Ctrl+0", "Restablecer zoom"], ["Ctrl+Enter", "Confirmar texto"], ["Ctrl+Espacio", "Buscar en el PDF"], ["Ctrl+F", "Buscar documentos"]],
+      },
       { title: "Procesamiento local", body: "La lectura, edición, unión y optimización se procesan en este dispositivo. Se necesita conexión a Internet únicamente para buscar actualizaciones." },
     ],
   },
@@ -109,9 +137,58 @@ interface UserManualProps {
   onClose: () => void;
 }
 
+/** Quita tildes y pasa a minúsculas para buscar sin distinguir acentos. */
+function normalize(text: string): string {
+  return text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+/** "Ctrl+Shift+S" → ["Ctrl", "Shift", "S"]; "Ctrl++" → ["Ctrl", "+"]. */
+function shortcutKeys(combo: string): string[] {
+  if (combo.endsWith("++")) return [...combo.slice(0, -2).split("+"), "+"];
+  return combo.split("+");
+}
+
+function TopicBody({ topic }: { topic: ManualTopic }) {
+  return (
+    <>
+      <p>{topic.body}</p>
+      {topic.shortcuts && (
+        <dl className="manual-shortcuts">
+          {topic.shortcuts.map(([combo, action]) => (
+            <div className="manual-shortcut" key={combo}>
+              <dt>
+                {shortcutKeys(combo).map((key, index) => (
+                  <kbd key={`${key}-${index}`}>{key}</kbd>
+                ))}
+              </dt>
+              <dd>{action}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </>
+  );
+}
+
 function UserManual({ onClose }: UserManualProps) {
   const [activeSectionId, setActiveSectionId] = useState(sections[0].id);
+  const [query, setQuery] = useState("");
   const activeSection = sections.find((section) => section.id === activeSectionId) || sections[0];
+  const searchTerm = normalize(query.trim());
+
+  const results = useMemo(() => {
+    if (!searchTerm) return [];
+    // Coincide al inicio de palabra: "firma" no debe encontrar "confirma".
+    const words = (text: string) => ` ${normalize(text).replace(/[^a-z0-9+]+/g, " ")}`;
+    const needle = words(searchTerm);
+    return sections.flatMap((section) => section.topics
+      .filter((topic) => words([
+        topic.title,
+        topic.body,
+        ...(topic.shortcuts ?? []).flat(),
+      ].join(" ")).includes(needle))
+      .map((topic) => ({ section, topic })));
+  }, [searchTerm]);
 
   return (
     <div className="dialog-backdrop manual-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -121,51 +198,116 @@ function UserManual({ onClose }: UserManualProps) {
             <span className="manual-kicker">GUÍA DE USO</span>
             <h2 id="manual-title">Manual de SolutionsPDF</h2>
           </div>
-          <button type="button" className="manual-close" aria-label="Cerrar manual" title="Cerrar" onClick={onClose}>
-            <X size={18} />
-          </button>
+          <div className="manual-header-actions">
+            <label className="manual-search">
+              <Search size={15} aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                placeholder="Buscar en el manual..."
+                aria-label="Buscar en el manual"
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && query) {
+                    event.stopPropagation();
+                    setQuery("");
+                  }
+                }}
+              />
+            </label>
+            <button type="button" className="manual-close" aria-label="Cerrar manual" title="Cerrar" onClick={onClose}>
+              <X size={18} />
+            </button>
+          </div>
         </header>
 
         <div className="manual-layout">
           <nav className="manual-nav" aria-label="Secciones del manual" role="tablist" aria-orientation="vertical">
-            {sections.map((section) => (
-              <button
-                key={section.id}
-                id={`manual-tab-${section.id}`}
-                type="button"
-                role="tab"
-                aria-selected={activeSectionId === section.id}
-                aria-controls="manual-panel"
-                className={activeSectionId === section.id ? "active" : ""}
-                onClick={() => setActiveSectionId(section.id)}
-              >
-                {section.label}
-              </button>
-            ))}
+            {sections.map((section) => {
+              const Icon = section.icon;
+              const active = !searchTerm && activeSectionId === section.id;
+              return (
+                <button
+                  key={section.id}
+                  id={`manual-tab-${section.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls="manual-panel"
+                  className={active ? "active" : ""}
+                  onClick={() => {
+                    setQuery("");
+                    setActiveSectionId(section.id);
+                  }}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{section.label}</span>
+                  <small>{section.topics.length}</small>
+                </button>
+              );
+            })}
           </nav>
 
-          <article
-            className="manual-content"
-            id="manual-panel"
-            role="tabpanel"
-            aria-labelledby={`manual-tab-${activeSection.id}`}
-            key={activeSection.id}
-          >
-            <span className="manual-eyebrow">{activeSection.eyebrow}</span>
-            <h3>{activeSection.title}</h3>
-            <p className="manual-introduction">{activeSection.introduction}</p>
-            <div className="manual-topics">
-              {activeSection.topics.map((topic, index) => (
-                <section className="manual-topic" key={topic.title}>
-                  <span className="manual-topic-index">{String(index + 1).padStart(2, "0")}</span>
-                  <div>
-                    <h4>{topic.title}</h4>
-                    <p>{topic.body}</p>
-                  </div>
-                </section>
-              ))}
-            </div>
-          </article>
+          {searchTerm ? (
+            <article className="manual-content" id="manual-panel" aria-live="polite">
+              <span className="manual-eyebrow">RESULTADOS</span>
+              <h3>“{query.trim()}”</h3>
+              <p className="manual-introduction">
+                {results.length === 1 ? "1 tema coincide" : `${results.length} temas coinciden`} con tu búsqueda.
+              </p>
+              {results.length > 0 ? (
+                <div className="manual-topics">
+                  {results.map(({ section, topic }) => (
+                    <section className="manual-topic" key={`${section.id}-${topic.title}`}>
+                      <span className="manual-topic-index"><section.icon size={14} aria-hidden="true" /></span>
+                      <div>
+                        <button
+                          type="button"
+                          className="manual-result-section"
+                          onClick={() => {
+                            setQuery("");
+                            setActiveSectionId(section.id);
+                          }}
+                        >
+                          {section.label}
+                        </button>
+                        <h4>{topic.title}</h4>
+                        <TopicBody topic={topic} />
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              ) : (
+                <div className="manual-empty">
+                  <SearchX size={26} aria-hidden="true" />
+                  <p>No encontramos temas con esas palabras. Prueba con otra, como “firma”, “Word” o “rotar”.</p>
+                </div>
+              )}
+            </article>
+          ) : (
+            <article
+              className="manual-content"
+              id="manual-panel"
+              role="tabpanel"
+              aria-labelledby={`manual-tab-${activeSection.id}`}
+              key={activeSection.id}
+            >
+              <span className="manual-eyebrow">{activeSection.eyebrow}</span>
+              <h3>{activeSection.title}</h3>
+              <p className="manual-introduction">{activeSection.introduction}</p>
+              <div className="manual-topics">
+                {activeSection.topics.map((topic, index) => (
+                  <section className="manual-topic" key={topic.title}>
+                    <span className="manual-topic-index">{String(index + 1).padStart(2, "0")}</span>
+                    <div>
+                      <h4>{topic.title}</h4>
+                      <TopicBody topic={topic} />
+                    </div>
+                  </section>
+                ))}
+              </div>
+            </article>
+          )}
         </div>
 
         <footer className="manual-footer">

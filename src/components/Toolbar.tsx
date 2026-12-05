@@ -97,9 +97,11 @@ function Toolbar({
         className="tool-button primary"
         onClick={onOpenPdf}
       >
-        <FolderOpen size={23} strokeWidth={1.8} />
+        <FolderOpen size={21} strokeWidth={1.75} />
         <span>Abrir PDF</span>
       </button>
+
+      <span className="toolbar-divider" aria-hidden="true" />
 
       <button
         type="button"
@@ -108,7 +110,7 @@ function Toolbar({
         disabled={!hasDocument}
         title={hasDocument ? "Editar las páginas del PDF" : "Abre un PDF primero"}
       >
-        <Pencil size={22} strokeWidth={1.8} />
+        <Pencil size={21} strokeWidth={1.75} />
         <span>Páginas</span>
       </button>
 
@@ -119,7 +121,7 @@ function Toolbar({
         disabled={!hasDocument}
         title="Selecciona texto para editarlo o haz clic para agregar texto"
       >
-        <Type size={22} strokeWidth={1.8} />
+        <Type size={21} strokeWidth={1.75} />
         <span>Editar texto</span>
       </button>
 
@@ -130,7 +132,7 @@ function Toolbar({
         disabled={!hasDocument}
         title="Crear o usar una firma guardada"
       >
-        <PenLine size={22} strokeWidth={1.8} />
+        <PenLine size={21} strokeWidth={1.75} />
         <span>Firmar</span>
       </button>
 
@@ -141,9 +143,11 @@ function Toolbar({
         disabled={!hasDocument}
         title="Selecciona texto para resaltarlo"
       >
-        <Highlighter size={22} strokeWidth={1.8} />
+        <Highlighter size={21} strokeWidth={1.75} />
         <span>Resaltar</span>
       </button>
+
+      <span className="toolbar-divider" aria-hidden="true" />
 
       <button
         type="button"
@@ -152,7 +156,7 @@ function Toolbar({
         disabled={mergeInProgress}
         title="Unir este PDF con otros documentos"
       >
-        <Files size={23} strokeWidth={1.8} />
+        <Files size={21} strokeWidth={1.75} />
         <span>Unir PDF</span>
       </button>
 
@@ -163,7 +167,7 @@ function Toolbar({
         disabled={!hasDocument}
         title={hasDocument ? "Guardar una copia comprimida" : "Abre un PDF primero"}
       >
-        <Minimize2 size={22} strokeWidth={1.8} />
+        <Minimize2 size={21} strokeWidth={1.75} />
         <span>Comprimir PDF</span>
       </button>
 
@@ -174,9 +178,11 @@ function Toolbar({
         disabled={!hasDocument}
         title={hasDocument ? "Imprimir el PDF" : "Abre un PDF primero"}
       >
-        <Printer size={22} strokeWidth={1.8} />
+        <Printer size={21} strokeWidth={1.75} />
         <span>Imprimir</span>
       </button>
+
+      <span className="toolbar-divider" aria-hidden="true" />
 
       <div className="export-menu-anchor" ref={exportMenuRef}>
         <button
@@ -191,7 +197,7 @@ function Toolbar({
           aria-haspopup="menu"
           aria-expanded={exportMenuOpen}
         >
-          <FileText size={22} strokeWidth={1.8} />
+          <FileText size={21} strokeWidth={1.75} />
           <span>Exportar Archivo PDF</span>
           <ChevronDown className="export-trigger-chevron" size={13} aria-hidden="true" />
         </button>
@@ -245,8 +251,9 @@ function Toolbar({
         className="update-button"
         onClick={onCheckUpdates}
         title="Información de actualizaciones"
+        aria-label="Buscar actualizaciones"
       >
-        <RefreshCw size={20} strokeWidth={2} />
+        <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
         <span>Buscar actualizaciones</span>
       </button>
     </div>

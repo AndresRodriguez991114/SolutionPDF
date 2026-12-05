@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PDFArray, PDFDocument, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { useEffect } from "react";
-import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, cleanup, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -217,6 +217,28 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+describe("App preferences", () => {
+  it("changes zoom and thumbnails from the preferences dialog", () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Editar" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Preferencias" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Preferencias" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "125%" }));
+    expect((within(dialog).getByRole("radio", { name: "125%" }) as HTMLInputElement).checked).toBe(true);
+
+    const toggle = within(dialog).getByRole("switch", { name: /Mostrar miniaturas/ }) as HTMLInputElement;
+    const initial = toggle.checked;
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(!initial);
+
+    const stored = JSON.parse(localStorage.getItem("solutionpdf.preferences") ?? "{}");
+    expect(stored.zoom).toBe(125);
+    expect(stored.showThumbnails).toBe(!initial);
+  });
 });
 
 describe("App document flows", () => {

@@ -17,6 +17,21 @@ import {
   RotateCw,
   Trash2,
   WifiOff,
+  Files,
+  LayoutGrid,
+  PenLine,
+  FileOutput,
+  FileSpreadsheet,
+  Presentation,
+  Globe,
+  Minimize2,
+  Settings,
+  HardDrive,
+  Save,
+  Lock,
+  ShieldCheck,
+  CircleCheck,
+  Circle,
   LoaderCircle,
   Pencil,
   Upload,
@@ -42,6 +57,8 @@ import type { HtmlExportMode, HtmlExportQuality } from "./PDF/exportHtml";
 import PagesPanel from "./components/PagesPanel";
 import UserManual from "./components/UserManual";
 import StatusBar from "./components/StatusBar";
+import DialogHeading from "./components/DialogHeading";
+import PasswordField from "./components/PasswordField";
 import {
   applyAnnotationsToPdf,
   applyPageAction,
@@ -282,7 +299,7 @@ function App() {
   const [signatureFont, setSignatureFont] = useState<typeof signatureFontOptions[number]["family"]>(signatureFontOptions[0].family);
   const [editingSignatureId, setEditingSignatureId] = useState<string | null>(null);
   const [editingSignatureName, setEditingSignatureName] = useState("");
-  const [properties, setProperties] = useState<{ title: string; body: string } | null>(null);
+  const [properties, setProperties] = useState<{ fileName: string; rows: [string, string][] } | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [preferences, setPreferences] = useState(readPreferences);
   const {
@@ -1539,8 +1556,16 @@ function App() {
     try {
       const pdf = await PDFDocument.load(bytes);
       setProperties({
-        title: "Propiedades del archivo",
-        body: `Nombre: ${fileName}\nUbicación: ${pdfFile}\nTamaño: ${formatBytes(bytes.length)}\nPáginas: ${pdf.getPageCount()}\nTítulo: ${pdf.getTitle() || "No indicado"}\nAutor: ${pdf.getAuthor() || "No indicado"}\nCreación: ${pdf.getCreationDate()?.toLocaleString() || "No indicada"}`,
+        fileName: fileName ?? "",
+        rows: [
+          ["Nombre", fileName ?? ""],
+          ["Ubicación", pdfFile ?? ""],
+          ["Tamaño", formatBytes(bytes.length)],
+          ["Páginas", String(pdf.getPageCount())],
+          ["Título", pdf.getTitle() || "No indicado"],
+          ["Autor", pdf.getAuthor() || "No indicado"],
+          ["Creación", pdf.getCreationDate()?.toLocaleString() || "No indicada"],
+        ],
       });
     } catch (error) {
       notify("No se pudieron leer las propiedades", errorMessage(error));
@@ -1952,17 +1977,51 @@ function App() {
 
               <p className="welcome-copy">
                 Abre un PDF para empezar a trabajar
-                en tu equipo.
+                en tu equipo, o arrástralo a esta ventana.
               </p>
 
-              <button
-                type="button"
-                className="open-button"
-                onClick={handleOpenPdf}
-              >
-                <FileText size={18} />
-                Abrir PDF
-              </button>
+              <div className="welcome-actions">
+                <button
+                  type="button"
+                  className="open-button"
+                  onClick={handleOpenPdf}
+                >
+                  <FileText size={18} />
+                  Abrir PDF
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleMergePdf}
+                  disabled={mergeProgress !== null}
+                >
+                  <Files size={17} />
+                  Unir varios PDF
+                </button>
+              </div>
+
+              <p className="welcome-hint">
+                Atajo rápido <kbd>Ctrl</kbd>+<kbd>O</kbd>
+              </p>
+
+              <ul className="welcome-features" aria-label="Qué puedes hacer">
+                <li className="welcome-feature">
+                  <LayoutGrid size={18} aria-hidden="true" />
+                  <strong>Organiza páginas</strong>
+                  <span>Rota, mueve, divide o extrae páginas.</span>
+                </li>
+                <li className="welcome-feature">
+                  <PenLine size={18} aria-hidden="true" />
+                  <strong>Edita y firma</strong>
+                  <span>Agrega texto, resalta y coloca tu firma.</span>
+                </li>
+                <li className="welcome-feature">
+                  <FileOutput size={18} aria-hidden="true" />
+                  <strong>Convierte</strong>
+                  <span>Exporta a Word, Excel, PowerPoint e imagen.</span>
+                </li>
+              </ul>
 
               <p className="welcome-footnote">
                 <WifiOff size={14} />
@@ -2189,9 +2248,10 @@ function App() {
 
       {wordDialogOpen && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setWordDialogOpen(false); }}>
-          <form className="app-dialog compression-dialog" role="dialog" aria-modal="true" aria-labelledby="word-dialog-title" onSubmit={(event) => void handleRunWordExport(event)}>
-            <h2 id="word-dialog-title">Exportar a Word</h2>
-            <p>Elige cómo quieres que quede el documento. Al terminar se abrirá automáticamente.</p>
+          <form className="app-dialog compression-dialog export-dialog" role="dialog" aria-modal="true" aria-labelledby="word-dialog-title" onSubmit={(event) => void handleRunWordExport(event)}>
+            <DialogHeading id="word-dialog-title" icon={<FileText size={20} />} title="Exportar a Word">
+              Elige cómo quieres que quede el documento. Al terminar se abrirá automáticamente.
+            </DialogHeading>
             <div className="compression-options" role="radiogroup" aria-label="Modo de exportación">
               {([
                 { id: "faithful", title: "FIEL AL PDF (RECOMENDADO)", description: "Mismo diseño y texto editable" },
@@ -2214,34 +2274,39 @@ function App() {
                 </label>
               ))}
             </div>
-            <label className="signature-label" htmlFor="word-pages-input">Páginas (vacío = todas)</label>
-            <input
-              id="word-pages-input"
-              className="password-input"
-              value={wordPages}
-              placeholder={`Ej.: 1-3, 5 (el documento tiene ${pageCount})`}
-              onChange={(event) => setWordPages(event.target.value)}
-            />
-            <label className="signature-label" htmlFor="word-quality-input">Calidad del fondo</label>
-            <select
-              id="word-quality-input"
-              className="password-input"
-              value={wordQuality}
-              onChange={(event) => setWordQuality(event.target.value as WordExportQuality)}
-            >
-              <option value="high">Alta (recomendada)</option>
-              <option value="medium">Media</option>
-              <option value="low">Baja (archivo más liviano)</option>
-            </select>
-            <label className="signature-label" htmlFor="word-ocr-input">
+            <div className="export-fields">
+              <div className="export-field">
+                <label className="signature-label" htmlFor="word-pages-input">Páginas (vacío = todas)</label>
+                <input
+                  id="word-pages-input"
+                  className="password-input"
+                  value={wordPages}
+                  placeholder={`Ej.: 1-3, 5 (de ${pageCount})`}
+                  onChange={(event) => setWordPages(event.target.value)}
+                />
+              </div>
+              <div className="export-field">
+                <label className="signature-label" htmlFor="word-quality-input">Calidad del fondo</label>
+                <select
+                  id="word-quality-input"
+                  className="password-input"
+                  value={wordQuality}
+                  onChange={(event) => setWordQuality(event.target.value as WordExportQuality)}
+                >
+                  <option value="high">Alta (recomendada)</option>
+                  <option value="medium">Media</option>
+                  <option value="low">Baja (archivo más liviano)</option>
+                </select>
+              </div>
+            </div>
+            <label className="export-check" htmlFor="word-ocr-input">
               <input
                 id="word-ocr-input"
                 type="checkbox"
                 checked={wordUseOcr}
                 onChange={(event) => setWordUseOcr(event.target.checked)}
-                style={{ marginRight: "0.5rem" }}
               />
-              OCR para páginas escaneadas (más lento)
+              <span>OCR para páginas escaneadas (más lento)</span>
             </label>
             <div className="dialog-footer">
               <button type="button" onClick={() => setWordDialogOpen(false)}>Cancelar</button>
@@ -2253,28 +2318,35 @@ function App() {
 
       {excelDialogOpen && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setExcelDialogOpen(false); }}>
-          <form className="app-dialog compression-dialog" role="dialog" aria-modal="true" aria-labelledby="excel-dialog-title" onSubmit={(event) => void handleRunExcelExport(event)}>
-            <h2 id="excel-dialog-title">Exportar a Excel</h2>
-            <p>Se creará una hoja por página. Las filas y columnas se detectan automáticamente; revisa y ajusta el resultado en Excel.</p>
-            <label className="signature-label" htmlFor="excel-pages-input">Páginas (vacío = todas)</label>
-            <input
-              id="excel-pages-input"
-              className="password-input"
-              value={excelPages}
-              placeholder={`Ej.: 1-3, 5 (el documento tiene ${pageCount})`}
-              onChange={(event) => setExcelPages(event.target.value)}
-            />
-            <label className="signature-label" htmlFor="excel-ocr-input">
+          <form className="app-dialog compression-dialog export-dialog" role="dialog" aria-modal="true" aria-labelledby="excel-dialog-title" onSubmit={(event) => void handleRunExcelExport(event)}>
+            <DialogHeading id="excel-dialog-title" icon={<FileSpreadsheet size={20} />} title="Exportar a Excel">
+              Se creará una hoja por página. Las filas y columnas se detectan automáticamente; revisa y ajusta el resultado en Excel.
+            </DialogHeading>
+            <div className="export-fields single">
+              <div className="export-field">
+                <label className="signature-label" htmlFor="excel-pages-input">Páginas (vacío = todas)</label>
+                <input
+                  id="excel-pages-input"
+                  className="password-input"
+                  value={excelPages}
+                  placeholder={`Ej.: 1-3, 5 (el documento tiene ${pageCount})`}
+                  onChange={(event) => setExcelPages(event.target.value)}
+                />
+              </div>
+            </div>
+            <label className="export-check" htmlFor="excel-ocr-input">
               <input
                 id="excel-ocr-input"
                 type="checkbox"
                 checked={excelUseOcr}
                 onChange={(event) => setExcelUseOcr(event.target.checked)}
-                style={{ marginRight: "0.5rem" }}
               />
-              OCR para páginas escaneadas en español (más lento)
+              <span>OCR para páginas escaneadas en español (más lento)</span>
             </label>
-            <p className="compression-warning">El PDF no siempre contiene tablas estructuradas; la conversión reconstruye celdas según la posición del texto. Las páginas escaneadas necesitan OCR para extraer contenido.</p>
+            <p className="compression-warning export-note">
+              <Info size={14} aria-hidden="true" />
+              <span>El PDF no siempre contiene tablas estructuradas; la conversión reconstruye celdas según la posición del texto. Las páginas escaneadas necesitan OCR para extraer contenido.</span>
+            </p>
             <div className="dialog-footer">
               <button type="button" onClick={() => setExcelDialogOpen(false)}>Cancelar</button>
               <button type="submit" className="dialog-primary">Exportar y abrir</button>
@@ -2285,9 +2357,10 @@ function App() {
 
       {powerPointDialogOpen && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPowerPointDialogOpen(false); }}>
-          <form className="app-dialog compression-dialog" role="dialog" aria-modal="true" aria-labelledby="powerpoint-dialog-title" onSubmit={(event) => void handleRunPowerPointExport(event)}>
-            <h2 id="powerpoint-dialog-title">Exportar a PowerPoint</h2>
-            <p>Elige si prefieres conservar la apariencia de cada página o editar el texto en las diapositivas. Al terminar, se intentará abrir la presentación.</p>
+          <form className="app-dialog compression-dialog export-dialog" role="dialog" aria-modal="true" aria-labelledby="powerpoint-dialog-title" onSubmit={(event) => void handleRunPowerPointExport(event)}>
+            <DialogHeading id="powerpoint-dialog-title" icon={<Presentation size={20} />} title="Exportar a PowerPoint">
+              Elige si prefieres conservar la apariencia de cada página o editar el texto en las diapositivas. Al terminar, se intentará abrir la presentación.
+            </DialogHeading>
             <div className="compression-options" role="radiogroup" aria-label="Modo de exportación de PowerPoint">
               {([
                 { id: "image", title: "IMAGEN IDÉNTICA", description: "Una imagen por diapositiva; máxima fidelidad visual" },
@@ -2309,38 +2382,46 @@ function App() {
                 </label>
               ))}
             </div>
-            <label className="signature-label" htmlFor="powerpoint-pages-input">Páginas (vacío = todas)</label>
-            <input
-              id="powerpoint-pages-input"
-              className="password-input"
-              value={powerPointPages}
-              placeholder={`Ej.: 1-3, 5 (el documento tiene ${pageCount})`}
-              onChange={(event) => setPowerPointPages(event.target.value)}
-            />
-            <label className="signature-label" htmlFor="powerpoint-quality-input">Calidad de imágenes</label>
-            <select
-              id="powerpoint-quality-input"
-              className="password-input"
-              value={powerPointQuality}
-              onChange={(event) => setPowerPointQuality(event.target.value as PowerPointExportQuality)}
-            >
-              <option value="high">Alta (recomendada)</option>
-              <option value="medium">Media</option>
-              <option value="low">Baja (archivo más liviano)</option>
-            </select>
+            <div className="export-fields">
+              <div className="export-field">
+                <label className="signature-label" htmlFor="powerpoint-pages-input">Páginas (vacío = todas)</label>
+                <input
+                  id="powerpoint-pages-input"
+                  className="password-input"
+                  value={powerPointPages}
+                  placeholder={`Ej.: 1-3, 5 (de ${pageCount})`}
+                  onChange={(event) => setPowerPointPages(event.target.value)}
+                />
+              </div>
+              <div className="export-field">
+                <label className="signature-label" htmlFor="powerpoint-quality-input">Calidad de imágenes</label>
+                <select
+                  id="powerpoint-quality-input"
+                  className="password-input"
+                  value={powerPointQuality}
+                  onChange={(event) => setPowerPointQuality(event.target.value as PowerPointExportQuality)}
+                >
+                  <option value="high">Alta (recomendada)</option>
+                  <option value="medium">Media</option>
+                  <option value="low">Baja (archivo más liviano)</option>
+                </select>
+              </div>
+            </div>
             {powerPointMode === "editable" && (
               <>
-                <label className="signature-label" htmlFor="powerpoint-ocr-input">
+                <label className="export-check" htmlFor="powerpoint-ocr-input">
                   <input
                     id="powerpoint-ocr-input"
                     type="checkbox"
                     checked={powerPointUseOcr}
                     onChange={(event) => setPowerPointUseOcr(event.target.checked)}
-                    style={{ marginRight: "0.5rem" }}
                   />
-                  OCR para páginas escaneadas en español (más lento)
+                  <span>OCR para páginas escaneadas en español (más lento)</span>
                 </label>
-                <p className="compression-warning">El texto del PDF pasa como texto editable y las imágenes y gráficos quedan como imagen de fondo. En páginas escaneadas, con OCR el texto reconocido pasa como texto y el resto queda como imagen; sin OCR la página queda como imagen.</p>
+                <p className="compression-warning export-note">
+                  <Info size={14} aria-hidden="true" />
+                  <span>El texto del PDF pasa como texto editable y las imágenes y gráficos quedan como imagen de fondo. En páginas escaneadas, con OCR el texto reconocido pasa como texto y el resto queda como imagen; sin OCR la página queda como imagen.</span>
+                </p>
               </>
             )}
             <div className="dialog-footer">
@@ -2353,9 +2434,10 @@ function App() {
 
       {htmlDialogOpen && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHtmlDialogOpen(false); }}>
-          <form className="app-dialog compression-dialog" role="dialog" aria-modal="true" aria-labelledby="html-dialog-title" onSubmit={(event) => void handleRunHtmlExport(event)}>
-            <h2 id="html-dialog-title">Exportar a HTML</h2>
-            <p>Genera un único archivo HTML sin dependencias externas. Al terminar, se abrirá en tu navegador.</p>
+          <form className="app-dialog compression-dialog export-dialog" role="dialog" aria-modal="true" aria-labelledby="html-dialog-title" onSubmit={(event) => void handleRunHtmlExport(event)}>
+            <DialogHeading id="html-dialog-title" icon={<Globe size={20} />} title="Exportar a HTML">
+              Genera un único archivo HTML sin dependencias externas. Al terminar, se abrirá en tu navegador.
+            </DialogHeading>
             <div className="compression-options" role="radiogroup" aria-label="Modo de exportación de HTML">
               {([
                 { id: "faithful", title: "FIEL AL PDF", description: "Misma apariencia que el PDF, con texto seleccionable y enlaces" },
@@ -2377,43 +2459,49 @@ function App() {
                 </label>
               ))}
             </div>
-            <label className="signature-label" htmlFor="html-pages-input">Páginas (vacío = todas)</label>
-            <input
-              id="html-pages-input"
-              className="password-input"
-              value={htmlPages}
-              placeholder={`Ej.: 1-3, 5 (el documento tiene ${pageCount})`}
-              onChange={(event) => setHtmlPages(event.target.value)}
-            />
-            {htmlMode === "faithful" && (
-              <>
-                <label className="signature-label" htmlFor="html-quality-input">Calidad de imágenes</label>
-                <select
-                  id="html-quality-input"
+            <div className={`export-fields ${htmlMode === "faithful" ? "" : "single"}`}>
+              <div className="export-field">
+                <label className="signature-label" htmlFor="html-pages-input">Páginas (vacío = todas)</label>
+                <input
+                  id="html-pages-input"
                   className="password-input"
-                  value={htmlQuality}
-                  onChange={(event) => setHtmlQuality(event.target.value as HtmlExportQuality)}
-                >
-                  <option value="high">Alta (recomendada)</option>
-                  <option value="medium">Media</option>
-                  <option value="low">Baja (archivo más liviano)</option>
-                </select>
-              </>
-            )}
-            <label className="signature-label" htmlFor="html-ocr-input">
+                  value={htmlPages}
+                  placeholder={htmlMode === "faithful" ? `Ej.: 1-3, 5 (de ${pageCount})` : `Ej.: 1-3, 5 (el documento tiene ${pageCount})`}
+                  onChange={(event) => setHtmlPages(event.target.value)}
+                />
+              </div>
+              {htmlMode === "faithful" && (
+                <div className="export-field">
+                  <label className="signature-label" htmlFor="html-quality-input">Calidad de imágenes</label>
+                  <select
+                    id="html-quality-input"
+                    className="password-input"
+                    value={htmlQuality}
+                    onChange={(event) => setHtmlQuality(event.target.value as HtmlExportQuality)}
+                  >
+                    <option value="high">Alta (recomendada)</option>
+                    <option value="medium">Media</option>
+                    <option value="low">Baja (archivo más liviano)</option>
+                  </select>
+                </div>
+              )}
+            </div>
+            <label className="export-check" htmlFor="html-ocr-input">
               <input
                 id="html-ocr-input"
                 type="checkbox"
                 checked={htmlUseOcr}
                 onChange={(event) => setHtmlUseOcr(event.target.checked)}
-                style={{ marginRight: "0.5rem" }}
               />
-              OCR para páginas escaneadas en español (más lento)
+              <span>OCR para páginas escaneadas en español (más lento)</span>
             </label>
-            <p className="compression-warning">
-              {htmlMode === "faithful"
-                ? "El texto se coloca sobre las imágenes y gráficos de cada página, que quedan como fondo. En escaneados, con OCR el texto reconocido pasa como texto seleccionable."
-                : "Se reconstruye el contenido como texto web; las imágenes y gráficos no se incluyen."}
+            <p className="compression-warning export-note">
+              <Info size={14} aria-hidden="true" />
+              <span>
+                {htmlMode === "faithful"
+                  ? "El texto se coloca sobre las imágenes y gráficos de cada página, que quedan como fondo. En escaneados, con OCR el texto reconocido pasa como texto seleccionable."
+                  : "Se reconstruye el contenido como texto web; las imágenes y gráficos no se incluyen."}
+              </span>
             </p>
             <div className="dialog-footer">
               <button type="button" onClick={() => setHtmlDialogOpen(false)}>Cancelar</button>
@@ -2425,9 +2513,10 @@ function App() {
 
       {compressionDialogOpen && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setCompressionDialogOpen(false); }}>
-          <section className="app-dialog compression-dialog" role="dialog" aria-modal="true" aria-labelledby="compression-dialog-title">
-            <h2 id="compression-dialog-title">Comprimir PDF</h2>
-            <p>Elige cuánto reducir el tamaño del archivo.</p>
+          <section className="app-dialog compression-dialog export-dialog" role="dialog" aria-modal="true" aria-labelledby="compression-dialog-title">
+            <DialogHeading id="compression-dialog-title" icon={<Minimize2 size={20} />} title="Comprimir PDF">
+              Elige cuánto reducir el tamaño del archivo.
+            </DialogHeading>
             <div className="compression-options" role="radiogroup" aria-label="Nivel de compresión">
               {([
                 { id: "extreme", title: "COMPRESIÓN EXTREMA", description: "Menos calidad, alta compresión" },
@@ -2450,7 +2539,10 @@ function App() {
                 </label>
               ))}
             </div>
-            <p className="compression-warning">Las páginas se guardarán como imágenes; el texto dejará de ser seleccionable o buscable. El PDF original no se modifica.</p>
+            <p className="compression-warning export-note">
+              <Info size={14} aria-hidden="true" />
+              <span>Las páginas se guardarán como imágenes; el texto dejará de ser seleccionable o buscable. El PDF original no se modifica.</span>
+            </p>
             <div className="dialog-footer">
               <button type="button" onClick={() => setCompressionDialogOpen(false)}>Cancelar</button>
               <button type="button" className="dialog-primary" onClick={() => void handleCompressPdf()}>Comprimir PDF</button>
@@ -2686,13 +2778,16 @@ function App() {
 
       {closeConfirmationOpen && (
         <div className="dialog-backdrop" role="presentation">
-          <section className="app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-confirmation-title">
-            <h2 id="close-confirmation-title">¿Guardar los cambios?</h2>
-            <p>Hay cambios sin guardar en {fileName ? `“${fileName}”` : "el documento"}.</p>
+          <section className="app-dialog compact-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-confirmation-title">
+            <DialogHeading id="close-confirmation-title" icon={<Save size={20} />} title="¿Guardar los cambios?">
+              Hay cambios sin guardar en {fileName ? `“${fileName}”` : "el documento"}.
+            </DialogHeading>
             <div className="dialog-footer">
-              <button type="button" onClick={() => setCloseConfirmationOpen(false)}>Cancelar</button>
-              <button type="button" onClick={() => void finishWindowClose()}>Descartar</button>
-              <button type="button" className="dialog-primary" onClick={() => void handleSave().then(async (saved) => { if (saved) await finishWindowClose(); })}>Guardar</button>
+              <button type="button" className="dialog-danger" onClick={() => void finishWindowClose()}>Descartar</button>
+              <div className="dialog-footer-actions">
+                <button type="button" onClick={() => setCloseConfirmationOpen(false)}>Cancelar</button>
+                <button type="button" className="dialog-primary" onClick={() => void handleSave().then(async (saved) => { if (saved) await finishWindowClose(); })}>Guardar</button>
+              </div>
             </div>
           </section>
         </div>
@@ -2701,26 +2796,29 @@ function App() {
         <div className="dialog-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) cancelPdfPasswordRequest();
         }}>
-          <form className="app-dialog" role="dialog" aria-modal="true" aria-labelledby="pdf-password-title" onSubmit={submitPdfPassword}>
-            <h2 id="pdf-password-title">PDF protegido con contraseña</h2>
-            <p>
+          <form className="app-dialog compact-dialog" role="dialog" aria-modal="true" aria-labelledby="pdf-password-title" onSubmit={submitPdfPassword}>
+            <DialogHeading id="pdf-password-title" icon={<Lock size={20} />} title="PDF protegido con contraseña">
               Ingresa la contraseña de “{pdfPasswordDialog.fileName}”. Se usará solo en este dispositivo y no se guardará.
-              Al guardar una copia o unir documentos, el resultado quedará sin contraseña; el original no se modifica salvo que confirmes sobrescribirlo.
-            </p>
+            </DialogHeading>
             <label className="signature-label" htmlFor="pdf-password">Contraseña del PDF</label>
-            <input
+            <PasswordField
               id="pdf-password"
-              className="password-input"
-              type="password"
               autoComplete="current-password"
               autoFocus
               value={pdfPasswordDialog.password}
               onChange={(event) => setPdfPasswordDialog({ ...pdfPasswordDialog, password: event.target.value })}
             />
             {pdfPasswordDialog.error && <p className="password-error" role="alert">{pdfPasswordDialog.error}</p>}
+            <p className="dialog-info">
+              <Info size={14} aria-hidden="true" />
+              <span>Al guardar una copia o unir documentos, el resultado quedará sin contraseña; el original no se modifica salvo que confirmes sobrescribirlo.</span>
+            </p>
             <div className="dialog-footer">
-              <button type="button" onClick={cancelPdfPasswordRequest}>Cancelar</button>
-              <button className="dialog-primary" type="submit">Desbloquear</button>
+              <span />
+              <div className="dialog-footer-actions">
+                <button type="button" onClick={cancelPdfPasswordRequest}>Cancelar</button>
+                <button className="dialog-primary" type="submit">Desbloquear</button>
+              </div>
             </div>
           </form>
         </div>
@@ -2729,17 +2827,13 @@ function App() {
         <div className="dialog-backdrop" onMouseDown={(event) => {
           if (!protectionInProgress && event.target === event.currentTarget) setPdfProtectionDialog(null);
         }}>
-          <form className="app-dialog" role="dialog" aria-modal="true" aria-labelledby="pdf-protection-title" onSubmit={handleProtectPdf}>
-            <h2 id="pdf-protection-title">Proteger PDF con contraseña</h2>
-            <p>
+          <form className="app-dialog compact-dialog" role="dialog" aria-modal="true" aria-labelledby="pdf-protection-title" onSubmit={handleProtectPdf}>
+            <DialogHeading id="pdf-protection-title" icon={<ShieldCheck size={20} />} title="Proteger PDF con contraseña">
               La contraseña será necesaria para abrir el archivo. Al desbloquearlo, se permite imprimir, editar y copiar.
-              Se guardará una copia protegida con cifrado AES-256; el original no se modificará.
-            </p>
+            </DialogHeading>
             <label className="signature-label" htmlFor="pdf-protection-password">Nueva contraseña</label>
-            <input
+            <PasswordField
               id="pdf-protection-password"
-              className="password-input"
-              type="password"
               autoComplete="new-password"
               autoFocus
               minLength={8}
@@ -2750,10 +2844,8 @@ function App() {
               onChange={(event) => setPdfProtectionDialog({ ...pdfProtectionDialog, password: event.target.value, error: null })}
             />
             <label className="signature-label password-confirm-label" htmlFor="pdf-protection-confirmation">Confirmar contraseña</label>
-            <input
+            <PasswordField
               id="pdf-protection-confirmation"
-              className="password-input"
-              type="password"
               autoComplete="new-password"
               minLength={8}
               maxLength={127}
@@ -2762,14 +2854,31 @@ function App() {
               value={pdfProtectionDialog.confirmation}
               onChange={(event) => setPdfProtectionDialog({ ...pdfProtectionDialog, confirmation: event.target.value, error: null })}
             />
+            <ul className="password-checks" aria-label="Requisitos de la contraseña">
+              {([
+                ["Al menos 8 caracteres", Array.from(pdfProtectionDialog.password).length >= 8],
+                ["Las contraseñas coinciden", pdfProtectionDialog.confirmation.length > 0 && pdfProtectionDialog.password === pdfProtectionDialog.confirmation],
+              ] as const).map(([label, met]) => (
+                <li className={met ? "met" : ""} key={label}>
+                  {met ? <CircleCheck size={14} aria-hidden="true" /> : <Circle size={14} aria-hidden="true" />}
+                  <span>{label}</span>
+                </li>
+              ))}
+            </ul>
             {pdfProtectionDialog.error && <p className="password-error" role="alert">{pdfProtectionDialog.error}</p>}
+            <p className="dialog-info">
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>Se guardará una copia protegida con cifrado AES-256; el original no se modificará. La aplicación no conserva la contraseña.</span>
+            </p>
             <div className="dialog-footer">
-              <span>{protectionInProgress ? "Cifrando PDF…" : "Mínimo 8 caracteres"}</span>
-              <button type="button" disabled={protectionInProgress} onClick={() => setPdfProtectionDialog(null)}>Cancelar</button>
-              <button className="dialog-primary" type="submit" disabled={protectionInProgress}>
-                {protectionInProgress && <LoaderCircle className="merge-progress-spinner" size={14} aria-hidden="true" />}
-                {protectionInProgress ? "Protegiendo…" : "Proteger y guardar"}
-              </button>
+              <span>{protectionInProgress ? "Cifrando PDF…" : ""}</span>
+              <div className="dialog-footer-actions">
+                <button type="button" disabled={protectionInProgress} onClick={() => setPdfProtectionDialog(null)}>Cancelar</button>
+                <button className="dialog-primary" type="submit" disabled={protectionInProgress}>
+                  {protectionInProgress && <LoaderCircle className="merge-progress-spinner" size={14} aria-hidden="true" />}
+                  {protectionInProgress ? "Protegiendo…" : "Proteger y guardar"}
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -2812,9 +2921,18 @@ function App() {
 
       {properties && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setProperties(null); }}>
-          <section className="app-dialog" role="dialog" aria-modal="true" aria-labelledby="properties-title">
-            <h2 id="properties-title">{properties.title}</h2>
-            <p className="dialog-message">{properties.body}</p>
+          <section className="app-dialog compact-dialog properties-dialog" role="dialog" aria-modal="true" aria-labelledby="properties-title">
+            <DialogHeading id="properties-title" icon={<FileText size={20} />} title="Propiedades del archivo">
+              {properties.fileName}
+            </DialogHeading>
+            <dl className="properties-list">
+              {properties.rows.map(([label, value]) => (
+                <div className="properties-row" key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ))}
+            </dl>
             <div className="dialog-footer"><span /><button type="button" className="dialog-primary" onClick={() => setProperties(null)}>Cerrar</button></div>
           </section>
         </div>
@@ -2822,19 +2940,49 @@ function App() {
 
       {preferencesOpen && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreferencesOpen(false); }}>
-          <section className="app-dialog" role="dialog" aria-modal="true" aria-labelledby="preferences-title">
-            <h2 id="preferences-title">Preferencias</h2>
-            <label className="preference-control">
-              <span>Zoom predeterminado</span>
-              <select value={zoom} onChange={(event) => updatePreferences({ zoom: Number(event.target.value) })}>
-                {[75, 90, 100, 110, 125].map((value) => <option value={value} key={value}>{value}%</option>)}
-              </select>
-            </label>
-            <label className="preference-toggle">
-              <input type="checkbox" checked={showThumbnails} onChange={(event) => updatePreferences({ showThumbnails: event.target.checked })} />
-              Mostrar miniaturas al abrir un documento
-            </label>
-            <div className="dialog-footer"><span>Se guarda en este dispositivo.</span><button type="button" className="dialog-primary" onClick={() => setPreferencesOpen(false)}>Listo</button></div>
+          <section className="app-dialog preferences-dialog" role="dialog" aria-modal="true" aria-labelledby="preferences-title">
+            <DialogHeading id="preferences-title" icon={<Settings size={20} />} title="Preferencias">
+              Ajusta cómo se abre y se muestra cada documento.
+            </DialogHeading>
+            <div className="preference-list">
+              <div className="preference-row">
+                <div className="preference-copy">
+                  <strong id="preference-zoom-label">Zoom predeterminado</strong>
+                  <span>Tamaño con el que se muestran las páginas.</span>
+                </div>
+                <div className="preference-segmented" role="radiogroup" aria-labelledby="preference-zoom-label">
+                  {[75, 90, 100, 110, 125].map((value) => (
+                    <label className={zoom === value ? "selected" : ""} key={value}>
+                      <input
+                        type="radio"
+                        name="preference-zoom"
+                        value={value}
+                        checked={zoom === value}
+                        onChange={() => updatePreferences({ zoom: value })}
+                      />
+                      <span>{value}%</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <label className="preference-row preference-switch-row">
+                <div className="preference-copy">
+                  <strong>Mostrar miniaturas al abrir un documento</strong>
+                  <span>El panel de páginas aparece junto al documento.</span>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="preference-switch"
+                  checked={showThumbnails}
+                  onChange={(event) => updatePreferences({ showThumbnails: event.target.checked })}
+                />
+              </label>
+            </div>
+            <div className="dialog-footer">
+              <span className="preference-note"><HardDrive size={13} aria-hidden="true" /> Se guarda en este dispositivo.</span>
+              <button type="button" className="dialog-primary" onClick={() => setPreferencesOpen(false)}>Listo</button>
+            </div>
           </section>
         </div>
       )}

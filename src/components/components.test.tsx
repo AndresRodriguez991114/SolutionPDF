@@ -2,9 +2,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PagesPanel from "./PagesPanel";
+import PasswordField from "./PasswordField";
 import SidebarResizeHandle from "./SidebarResizeHandle";
 import StatusBar from "./StatusBar";
 import Toolbar from "./Toolbar";
+import UserManual from "./UserManual";
 
 afterEach(() => {
   cleanup();
@@ -254,5 +256,60 @@ describe("SidebarResizeHandle", () => {
     fireEvent.keyDown(handle, { key: "ArrowRight" });
 
     expect(onResize.mock.calls).toEqual([[-12], [12]]);
+  });
+});
+
+describe("UserManual", () => {
+  it("filters topics across sections by word start", () => {
+    render(<UserManual onClose={vi.fn()} />);
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Buscar en el manual" }), { target: { value: "firma" } });
+
+    expect(screen.getByRole("heading", { name: "Firmar" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Proteger con contraseña" })).toBeNull();
+    expect(screen.getByText("1 tema coincide con tu búsqueda.")).toBeTruthy();
+  });
+
+  it("ignores accents and shows an empty state", () => {
+    render(<UserManual onClose={vi.fn()} />);
+    const search = screen.getByRole("searchbox", { name: "Buscar en el manual" });
+
+    fireEvent.change(search, { target: { value: "PAGINAS" } });
+    expect(screen.getAllByRole("heading", { level: 4 }).length).toBeGreaterThan(0);
+
+    fireEvent.change(search, { target: { value: "zzzz" } });
+    expect(screen.getByText(/No encontramos temas/)).toBeTruthy();
+  });
+
+  it("shows shortcuts as keys and returns to a section from search", () => {
+    render(<UserManual onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("tab", { name: /Atajos y ayuda/ }));
+    const keys = Array.from(document.querySelectorAll(".manual-shortcut kbd"), (key) => key.textContent);
+    expect(keys).toContain("Shift");
+    expect(keys).toContain("+");
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Buscar en el manual" }), { target: { value: "firma" } });
+    fireEvent.click(screen.getByRole("button", { name: "Texto y firmas" }));
+    expect(screen.getByRole("tab", { name: /Texto y firmas/ }).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("PasswordField", () => {
+  it("toggles password visibility without losing its label", () => {
+    render(<>
+      <label htmlFor="secret">Contraseña</label>
+      <PasswordField id="secret" defaultValue="abc12345" />
+    </>);
+
+    const input = screen.getByLabelText("Contraseña") as HTMLInputElement;
+    expect(input.type).toBe("password");
+
+    fireEvent.click(screen.getByRole("button", { name: "Mostrar contraseña" }));
+    expect(input.type).toBe("text");
+    expect(input.value).toBe("abc12345");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ocultar contraseña" }));
+    expect(input.type).toBe("password");
   });
 });

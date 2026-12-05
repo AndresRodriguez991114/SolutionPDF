@@ -4,6 +4,16 @@ SolutionsPDF es una aplicación de escritorio para leer, organizar, editar y
 anotar documentos PDF. Está construida con React, TypeScript, Vite y Tauri, y
 prioriza el procesamiento local de los archivos.
 
+## Novedades de la 0.5.1
+
+- **Recuperación tras un cierre inesperado**: mientras hay cambios sin
+  guardar, la aplicación guarda una copia de recuperación (sin tocar el PDF
+  original) y, al volver a abrirla, ofrece recuperarlos.
+- **Hora del último guardado** y de la última copia de recuperación en la
+  barra de estado.
+- **Nueva preferencia** para activar o desactivar las copias de recuperación.
+- **Pruebas automáticas** en GitHub Actions en cada cambio.
+
 ## Novedades de la 0.5.0
 
 La versión 0.5.0 renueva la interfaz sin cambiar la identidad de la aplicación.

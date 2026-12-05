@@ -7,6 +7,7 @@ import SidebarResizeHandle from "./SidebarResizeHandle";
 import StatusBar from "./StatusBar";
 import Toolbar from "./Toolbar";
 import UserManual from "./UserManual";
+import WelcomeScreen from "./WelcomeScreen";
 
 afterEach(() => {
   cleanup();
@@ -311,5 +312,49 @@ describe("PasswordField", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Ocultar contraseña" }));
     expect(input.type).toBe("password");
+  });
+});
+
+describe("WelcomeScreen", () => {
+  const baseProps = {
+    mergeInProgress: false,
+    onOpenPdf: vi.fn(),
+    onOpenRecent: vi.fn(),
+    onQuickAction: vi.fn(),
+  };
+
+  it("greets by time of day and lists recent files", () => {
+    const onOpenRecent = vi.fn();
+    render(<WelcomeScreen
+      {...baseProps}
+      onOpenRecent={onOpenRecent}
+      recentFiles={["C:\\Docs\\contrato.pdf"]}
+      now={new Date(2026, 0, 1, 9)}
+    />);
+
+    expect(screen.getByRole("heading", { name: "Buenos días" })).toBeTruthy();
+    expect(screen.getByText("C:\\Docs")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /contrato\.pdf/ }));
+    expect(onOpenRecent).toHaveBeenCalledWith("C:\\Docs\\contrato.pdf");
+  });
+
+  it("opens files from the drop zone and runs quick actions", () => {
+    const onOpenPdf = vi.fn();
+    const onQuickAction = vi.fn();
+    render(<WelcomeScreen {...baseProps} onOpenPdf={onOpenPdf} onQuickAction={onQuickAction} recentFiles={[]} now={new Date(2026, 0, 1, 21)} />);
+
+    expect(screen.getByRole("heading", { name: "Buenas noches" })).toBeTruthy();
+    expect(screen.getByText(/aparecerán aquí/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Arrastra un PDF aquí/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Firmar/ }));
+
+    expect(onOpenPdf).toHaveBeenCalledTimes(1);
+    expect(onQuickAction).toHaveBeenCalledWith("sign");
+  });
+
+  it("disables merging while another merge runs", () => {
+    render(<WelcomeScreen {...baseProps} mergeInProgress recentFiles={[]} />);
+
+    expect((screen.getByRole("button", { name: /Unir PDF/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

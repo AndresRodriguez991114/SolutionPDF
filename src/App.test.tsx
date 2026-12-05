@@ -219,6 +219,28 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("App home screen", () => {
+  it("opens a PDF and goes straight to the chosen quick action", async () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Comprimir.*Reduce el tamaño/ }));
+
+    expect(await screen.findByRole("dialog", { name: "Comprimir PDF" })).toBeTruthy();
+    expect(screen.getByTestId("pdf-viewer")).toBeTruthy();
+  });
+
+  it("does nothing when the file picker is cancelled", async () => {
+    mocks.open.mockResolvedValueOnce(null);
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Proteger.*Agrega contraseña/ }));
+
+    await waitFor(() => expect(mocks.open).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog", { name: "Proteger PDF con contraseña" })).toBeNull();
+    expect(screen.queryByTestId("pdf-viewer")).toBeNull();
+  });
+});
+
 describe("App preferences", () => {
   it("changes zoom and thumbnails from the preferences dialog", () => {
     render(<App />);

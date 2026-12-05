@@ -16,11 +16,6 @@ import {
   RotateCcw,
   RotateCw,
   Trash2,
-  WifiOff,
-  Files,
-  LayoutGrid,
-  PenLine,
-  FileOutput,
   FileSpreadsheet,
   Presentation,
   Globe,
@@ -58,6 +53,7 @@ import PagesPanel from "./components/PagesPanel";
 import UserManual from "./components/UserManual";
 import StatusBar from "./components/StatusBar";
 import DialogHeading from "./components/DialogHeading";
+import WelcomeScreen, { type QuickAction } from "./components/WelcomeScreen";
 import PasswordField from "./components/PasswordField";
 import {
   applyAnnotationsToPdf,
@@ -461,13 +457,14 @@ function App() {
     resolve(pdfPasswordDialog.password);
   }
 
-  async function loadDocument(path: string) {
-    if (dirty && !await confirm("Hay cambios sin guardar. ¿Quieres descartarlos y abrir otro documento?")) return;
+  /** Abre un PDF; devuelve true si quedó cargado. */
+  async function loadDocument(path: string): Promise<boolean> {
+    if (dirty && !await confirm("Hay cambios sin guardar. ¿Quieres descartarlos y abrir otro documento?")) return false;
     try {
       const diskBytes = await readPdfFile(path);
       const name = path.split(/[\\/]/).pop() || path;
       const prepared = await preparePdfForEditing(diskBytes, name);
-      if (!prepared) return;
+      if (!prepared) return false;
       let bytes = prepared.bytes;
       let restoredAnnotations: PdfAnnotation[] = [];
       if (!prepared.wasUnlocked) {
@@ -492,21 +489,45 @@ function App() {
       replaceAnnotations(restoredAnnotations);
       rememberFile(path);
       setStatus("Documento abierto");
+      return true;
     } catch (error) {
       notify("No se pudo abrir el PDF", errorMessage(error));
+      return false;
     }
   }
 
-  async function handleOpenPdf() {
+  /** Muestra el selector de archivos; devuelve true si se abrió un PDF. */
+  async function handleOpenPdf(): Promise<boolean> {
     try {
       const selected = await open({
         multiple: false,
         filters: [{ name: "Documentos PDF", extensions: ["pdf"] }],
       });
-      if (typeof selected === "string") await loadDocument(selected);
+      return typeof selected === "string" && await loadDocument(selected);
     } catch (error) {
       notify("No se pudo abrir el selector", errorMessage(error));
+      return false;
     }
+  }
+
+  function openSignatureDialog() {
+    setActiveTool(null);
+    setSignatureEditorOpen(savedSignatures.length === 0);
+    setSignatureDialogOpen(true);
+  }
+
+  /** Accesos rápidos del inicio: piden el PDF y van directo a la tarea. */
+  async function handleQuickAction(action: QuickAction) {
+    if (action === "merge") {
+      void handleMergePdf();
+      return;
+    }
+    if (!await handleOpenPdf()) return;
+    if (action === "word") handleExportWord();
+    else if (action === "sign") openSignatureDialog();
+    else if (action === "compress") void handleOptimizePdf();
+    else if (action === "protect") setPdfProtectionDialog({ password: "", confirmation: "", error: null });
+    else if (action === "pages") setEditDialogOpen(true);
   }
 
   async function saveCopy(bytes: Uint8Array, suggestedName: string): Promise<string | null> {
@@ -1913,11 +1934,7 @@ function App() {
       <Toolbar
         onOpenPdf={handleOpenPdf}
         onEditPdf={() => setEditDialogOpen(true)}
-        onSign={() => {
-          setActiveTool(null);
-          setSignatureEditorOpen(savedSignatures.length === 0);
-          setSignatureDialogOpen(true);
-        }}
+        onSign={openSignatureDialog}
         onToolChange={(tool) => {
           setActiveTool(tool);
           setStatus(tool === "highlight" ? "Selecciona texto del documento para resaltarlo" : tool === "text" ? "Selecciona texto para editarlo o haz clic en la página para agregarlo" : "Listo");
@@ -1956,80 +1973,13 @@ function App() {
 
           {!pdfFile ? (
 
-            <div className="welcome">
-
-              <div className="welcome-mark">
-                <FileText
-                  size={39}
-                  strokeWidth={1.5}
-                />
-
-                <span className="welcome-mark-fold" />
-              </div>
-
-              <p className="welcome-eyebrow">
-                SOLUTIONS PDF · ESPACIO LOCAL
-              </p>
-
-              <h1>
-                Ningún documento cargado
-              </h1>
-
-              <p className="welcome-copy">
-                Abre un PDF para empezar a trabajar
-                en tu equipo, o arrástralo a esta ventana.
-              </p>
-
-              <div className="welcome-actions">
-                <button
-                  type="button"
-                  className="open-button"
-                  onClick={handleOpenPdf}
-                >
-                  <FileText size={18} />
-                  Abrir PDF
-                </button>
-
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={handleMergePdf}
-                  disabled={mergeProgress !== null}
-                >
-                  <Files size={17} />
-                  Unir varios PDF
-                </button>
-              </div>
-
-              <p className="welcome-hint">
-                Atajo rápido <kbd>Ctrl</kbd>+<kbd>O</kbd>
-              </p>
-
-              <ul className="welcome-features" aria-label="Qué puedes hacer">
-                <li className="welcome-feature">
-                  <LayoutGrid size={18} aria-hidden="true" />
-                  <strong>Organiza páginas</strong>
-                  <span>Rota, mueve, divide o extrae páginas.</span>
-                </li>
-                <li className="welcome-feature">
-                  <PenLine size={18} aria-hidden="true" />
-                  <strong>Edita y firma</strong>
-                  <span>Agrega texto, resalta y coloca tu firma.</span>
-                </li>
-                <li className="welcome-feature">
-                  <FileOutput size={18} aria-hidden="true" />
-                  <strong>Convierte</strong>
-                  <span>Exporta a Word, Excel, PowerPoint e imagen.</span>
-                </li>
-              </ul>
-
-              <p className="welcome-footnote">
-                <WifiOff size={14} />
-                Sin conexión. Tus archivos no salen
-                de este dispositivo.
-              </p>
-
-            </div>
+            <WelcomeScreen
+              recentFiles={recentFiles}
+              mergeInProgress={mergeProgress !== null}
+              onOpenPdf={() => void handleOpenPdf()}
+              onOpenRecent={(path) => void loadDocument(path)}
+              onQuickAction={(action) => void handleQuickAction(action)}
+            />
 
           ) : (
 

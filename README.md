@@ -4,6 +4,28 @@ SolutionsPDF es una aplicación de escritorio para leer, organizar, editar y
 anotar documentos PDF. Está construida con React, TypeScript, Vite y Tauri, y
 prioriza el procesamiento local de los archivos.
 
+## Novedades de la 0.5.0
+
+La versión 0.5.0 renueva la interfaz sin cambiar la identidad de la aplicación.
+
+- **Nueva pantalla de inicio**: saludo según la hora, zona para arrastrar o
+  abrir un PDF, documentos recientes y accesos rápidos.
+- **Accesos rápidos**: unir, convertir a Word, firmar, comprimir, proteger y
+  organizar páginas directamente desde el inicio; la aplicación pide el PDF y
+  abre la herramienta elegida.
+- **Barra de herramientas agrupada** por tipo de tarea, con indicador de la
+  herramienta activa y adaptada a ventanas estrechas.
+- **Diálogos rediseñados** para exportar, comprimir, proteger, desbloquear,
+  ver propiedades y confirmar el cierre, con opciones más claras.
+- **Contraseñas más cómodas**: botón para mostrar u ocultar lo escrito y
+  requisitos visibles al proteger un PDF.
+- **Manual con buscador**: encuentra temas en todas las secciones; los atajos
+  de teclado se muestran como teclas.
+- **Preferencias más simples**: selector de zoom e interruptor de miniaturas.
+- **Aviso de cambios sin guardar** en la barra de estado.
+- **Estilo unificado** en toda la aplicación: colores, bordes y animaciones
+  coherentes, con animaciones reducidas si el sistema lo pide.
+
 ## Funciones actuales
 
 - Abrir PDFs locales y consultar archivos recientes.
@@ -18,6 +40,8 @@ prioriza el procesamiento local de los archivos.
 - Navegar miniaturas con renderizado virtualizado y caché local.
 - Editar o agregar texto, resaltar contenido y colocar firmas.
 - Unir, comprimir y proteger documentos con contraseña.
+- Exportar a Word, Excel, PowerPoint, HTML e imagen, con OCR en español para
+  páginas escaneadas.
 - Guardar, guardar como e imprimir.
 - Recuperar anotaciones editables mientras el archivo original no cambie.
 - Buscar actualizaciones desde la aplicación.
@@ -84,8 +108,11 @@ cargo test --manifest-path src-tauri/Cargo.toml
   búsqueda y la interacción con anotaciones.
 - `src/PDF/pdfUtils.ts` contiene operaciones PDF reutilizables como mover,
   rotar, unir, comprimir y aplicar anotaciones.
-- `src/components` contiene la barra de herramientas, paneles, manual y barra
-  de estado.
+- `src/components` contiene la pantalla de inicio, la barra de herramientas,
+  los paneles, el manual, la barra de estado y piezas reutilizables de los
+  diálogos (encabezado y campo de contraseña).
+- `src/App.css` define la interfaz completa; los colores, radios y sombras
+  están centralizados como variables CSS al inicio del archivo.
 
 ### Aplicación nativa
 
